@@ -12,6 +12,15 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(init=False)
     ALGORITHM: str = Field(init=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(init=False)
+    SYSADMIN_USERNAME: str = Field(init=False)
+    SYSADMIN_EMAIL: str = Field(init=False)
+    SYSADMIN_PASSWORD: str = Field(init=False)
+    SMTP_HOST: str = Field(init=False)
+    SMTP_PORT: int = 587
+    SMTP_USER: str = Field(init=False)
+    SMTP_PASSWORD: str = Field(init=False)
+    SMTP_FROM: str = Field(init=False)
+    SMTP_USE_TLS: bool = True
 
     @property
     def is_production(self) -> bool:
