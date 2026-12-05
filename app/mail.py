@@ -6,7 +6,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.settings import settings
 
-TEMPLATES_DIR = Path(__file__).resolve().parent.parent / 'templates' / 'emails'
+TEMPLATES_DIR = Path(__file__).resolve().parent / 'templates' / 'emails'
 
 _env = Environment(
     loader=FileSystemLoader(TEMPLATES_DIR),
