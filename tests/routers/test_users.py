@@ -254,3 +254,66 @@ def test_patch_user_lowercases_email(client, user, token):
     )
 
     assert response.json()['email'] == 'new@test.com'
+
+
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('password', ''),
+        ('password', 'short'),
+        ('password', 'x' * 129),
+        ('username', 'ab'),
+        ('username', 'x' * 51),
+        ('username', '   '),
+    ],
+)
+def test_create_user_rejects_invalid_input(client, faker, field, value):
+    payload = {
+        'username': faker.user_name(),
+        'email': faker.email(),
+        'password': faker.password(),
+    }
+    payload[field] = value
+
+    response = client.post('/users', json=payload)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+
+def test_patch_user_rejects_short_password(client, user, token):
+    response = client.patch(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'password': 'short'},
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+
+def test_create_user_lowercases_and_strips_username(client, faker):
+    response = client.post(
+        '/users',
+        json={
+            'username': '  MiXeD_Name ',
+            'email': faker.email(),
+            'password': faker.password(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['username'] == 'mixed_name'
+
+
+def test_create_user_with_username_differing_only_by_case_conflicts(
+    client, user, faker
+):
+    response = client.post(
+        '/users',
+        json={
+            'username': user.username.upper(),
+            'email': faker.email(),
+            'password': faker.password(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
