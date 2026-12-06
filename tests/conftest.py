@@ -1,9 +1,10 @@
 from contextlib import contextmanager
 from datetime import datetime
 
-import factory
 import pytest
 import pytest_asyncio
+from factory.declarations import LazyAttribute, Sequence
+from factory.helpers import make_factory
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -14,14 +15,12 @@ from app.main import app
 from app.models import User, table_registry
 from app.security import get_password_hash
 
-
-class UserFactory(factory.Factory):
-    class Meta:
-        model = User
-
-    username = factory.Sequence(lambda n: f'test{n}')
-    email = factory.LazyAttribute(lambda obj: f'{obj.username}@test.com')
-    password = factory.LazyAttribute(lambda obj: f'{obj.username}!secret')
+UserFactory = make_factory(
+    User,
+    username=Sequence(lambda n: f'test{n}'),
+    email=LazyAttribute(lambda obj: f'{obj.username}@test.com'),
+    password=LazyAttribute(lambda obj: f'{obj.username}!secret'),
+)
 
 
 @pytest.fixture(scope='session')
@@ -30,7 +29,12 @@ def faker_session_locale():
 
 
 @pytest.fixture
-def client(session):
+def client(session, monkeypatch):
+    async def no_seed(_session):
+        return None
+
+    monkeypatch.setattr('app.main.seed_sysadmin', no_seed)
+
     def get_session_override():
         return session
 
@@ -111,7 +115,7 @@ async def other_user(session, faker):
 
 @pytest_asyncio.fixture
 async def users(session):
-    users = UserFactory.build_batch(4)
+    users = [UserFactory.build() for _ in range(4)]
 
     for user in users:
         user.password = get_password_hash(user.password)

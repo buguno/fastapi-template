@@ -1,8 +1,12 @@
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import engine
 from app.exceptions import (
     DomainError,
     InvalidCredentials,
@@ -12,9 +16,19 @@ from app.exceptions import (
 )
 from app.routers import auth, users
 from app.schemas.message import Message
+from app.seed import seed_sysadmin
 from app.settings import settings
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        await seed_sysadmin(session)
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     docs_url=None if settings.is_production else '/docs',
     redoc_url=None if settings.is_production else '/redoc',
 )
