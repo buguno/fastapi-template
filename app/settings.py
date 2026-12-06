@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(init=False, min_length=32)
     ALGORITHM: str = Field(init=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(init=False)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     SYSADMIN_USERNAME: str = Field(init=False)
     SYSADMIN_EMAIL: str = Field(init=False)
     SYSADMIN_PASSWORD: str = Field(init=False)

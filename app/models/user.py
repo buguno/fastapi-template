@@ -28,6 +28,7 @@ class User:
         default=UserRole.USER,
         server_default=UserRole.USER.name,
     )
+    token_version: Mapped[int] = mapped_column(default=0, server_default='0')
     created_at: Mapped[datetime] = mapped_column(
         init=False, server_default=func.now()
     )

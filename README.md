@@ -135,6 +135,7 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 | `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs. At least 32 characters, or the app refuses to start |
 | `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | No | `7` | Refresh token lifetime |
 | `SYSADMIN_USERNAME` | **Yes** | `sysadmin` | Username of the seeded sysadmin |
 | `SYSADMIN_EMAIL` | **Yes** | `sysadmin@email.com` | Email of the seeded sysadmin, used to log in |
 | `SYSADMIN_PASSWORD` | **Yes** | a strong password | Password of the seeded sysadmin |
@@ -377,14 +378,14 @@ One consequence: `Annotated` parameters have no default value, so they must come
 | `PATCH` | `/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user) |
 | `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user; the last SYSADMIN cannot be deleted, `409`) |
 | `POST` | `/auth/token` | — | Log in, returns an access token |
-| `POST` | `/auth/refresh` | Bearer | Exchange a valid token for a fresh one |
+| `POST` | `/auth/refresh` | Bearer (refresh token) | Exchange a refresh token for a new access and refresh token |
 
 ### Authentication flow
 
 1. `POST /auth/token` with form fields `username` (the user's **email**, case-insensitive) and `password`, following the OAuth2 password flow. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
 2. The response is `{"access_token": "...", "token_type": "bearer"}`.
 3. Send `Authorization: Bearer <token>` on protected routes.
-4. Call `POST /auth/refresh` before expiry to get a new token.
+4. When the access token expires, call `POST /auth/refresh` sending the **refresh token** as the Bearer token. It returns a new pair.
 
 ```bash
 # Log in
@@ -398,11 +399,20 @@ curl http://127.0.0.1:8000/users/ \
 
 **The `sub` claim holds the user id** (as a string) — `get_current_user` in `app/dependencies.py` looks the user up by id, so changing an email does not invalidate tokens and no email is leaked in the JWT.
 
-### Refresh semantics
+### Tokens and sessions
 
-`/auth/refresh` requires a token that is **still valid**. It is a renewal endpoint, not a separate refresh-token grant: if the access token has already expired, the user must log in again. Clients should refresh proactively (before expiry), not reactively on a `401`.
+Login returns two tokens, told apart by the `type` claim:
 
-There is also no cap on total session length — a client that keeps refreshing stays logged in indefinitely. Add a claim recording the original login time if you need an absolute limit.
+| Token | `type` | Lifetime | Accepted by |
+| --- | --- | --- | --- |
+| Access | `access` | `ACCESS_TOKEN_EXPIRE_MINUTES` | every protected route |
+| Refresh | `refresh` | `REFRESH_TOKEN_EXPIRE_DAYS` | `POST /auth/refresh` only |
+
+Claims are fixed in `create_token` (`app/security.py`): `sub` (user id), `type`, `ver`, `iat`, `exp`. Callers cannot add or override claims. Sending a refresh token to a normal route, or an access token to `/auth/refresh`, returns `401`.
+
+`ver` is the user's `token_version`. It is incremented whenever the password changes (by the user or by a sysadmin), so every token issued before that stops working, including refresh tokens. The user must log in again after changing the password.
+
+`/auth/refresh` returns a **new pair**, so a client that keeps refreshing stays logged in. There is no cap on total session length and no server-side list of used refresh tokens, so a stolen refresh token works until it expires or the password changes. Add a claim with the original login time if you need an absolute limit, or a `jti` store if you need single-use refresh tokens.
 
 ### Pagination
 
@@ -878,12 +888,6 @@ Do not start there — it only pays off once the layers themselves get large.
 ### If you add an `/auth` sub-path
 
 `OAuth2PasswordBearer(tokenUrl='auth/token')` in `app/security.py` must match the real login URL. If the auth router's prefix changes, update it — otherwise the *Authorize* button in `/docs` breaks silently while the tests keep passing, since they call the URL directly.
-
-### Upgrading to a real refresh-token grant
-
-The current `/auth/refresh` requires a still-valid token. To support renewal after expiry, issue a second long-lived token distinguished by a `type` claim, and validate that claim in the refresh endpoint. `create_access_token` already accepts an arbitrary payload, so the change stays local.
-
----
 
 ## License
 
