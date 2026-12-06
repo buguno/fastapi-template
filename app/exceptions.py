@@ -16,3 +16,7 @@ class NotEnoughPermissions(DomainError):
 
 class InvalidCredentials(DomainError):
     pass
+
+
+class CannotDeleteLastSysadmin(DomainError):
+    pass

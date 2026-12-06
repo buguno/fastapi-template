@@ -203,3 +203,54 @@ def test_sysadmin_can_delete_another_user(client, sysadmin_token, user):
     )
 
     assert response.status_code == HTTPStatus.OK
+
+
+def test_delete_last_sysadmin_returns_conflict(
+    client, sysadmin, sysadmin_token
+):
+    response = client.delete(
+        f'/users/{sysadmin.id}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.json() == {'detail': 'Cannot delete the last sysadmin'}
+
+
+def test_create_user_lowercases_email(client, faker):
+    response = client.post(
+        '/users',
+        json={
+            'username': faker.user_name(),
+            'email': 'MiXeD@Test.COM',
+            'password': faker.password(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['email'] == 'mixed@test.com'
+
+
+def test_create_user_with_email_differing_only_by_case_conflicts(
+    client, user, faker
+):
+    response = client.post(
+        '/users',
+        json={
+            'username': faker.user_name(),
+            'email': user.email.upper(),
+            'password': faker.password(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+
+
+def test_patch_user_lowercases_email(client, user, token):
+    response = client.patch(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'email': 'NEW@Test.com'},
+    )
+
+    assert response.json()['email'] == 'new@test.com'

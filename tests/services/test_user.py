@@ -2,11 +2,13 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app.exceptions import (
+    CannotDeleteLastSysadmin,
     NotEnoughPermissions,
     UserAlreadyExists,
     UserNotFound,
 )
 from app.models.user import User
+from app.policies.user import can_manage
 from app.schemas.filters import FilterPage
 from app.schemas.user import UserSchema
 from app.services import user as user_service
@@ -123,6 +125,21 @@ async def test_sysadmin_can_manage_any_user(session, sysadmin, user, faker):
 
 
 def test_can_manage_rules(user, other_user, sysadmin):
-    assert user_service.can_manage(user, user.id)
-    assert not user_service.can_manage(user, other_user.id)
-    assert user_service.can_manage(sysadmin, other_user.id)
+    assert can_manage(user, user.id)
+    assert not can_manage(user, other_user.id)
+    assert can_manage(sysadmin, other_user.id)
+
+
+@pytest.mark.asyncio
+async def test_delete_last_sysadmin_is_blocked(session, sysadmin):
+    with pytest.raises(CannotDeleteLastSysadmin):
+        await user_service.delete_user(session, sysadmin.id, sysadmin)
+
+
+@pytest.mark.asyncio
+async def test_delete_sysadmin_when_another_exists(
+    session, sysadmin, other_sysadmin
+):
+    await user_service.delete_user(session, other_sysadmin.id, sysadmin)
+
+    assert await session.get(User, other_sysadmin.id) is None
