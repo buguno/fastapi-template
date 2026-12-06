@@ -213,7 +213,8 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── main.py                 # App factory, router wiring, exception handler
 │   ├── settings.py             # Pydantic settings loaded from .env
 │   ├── database.py             # Async engine, get_session dependency, DbSession alias
-│   ├── security.py             # Password hashing, JWT, get_current_user, CurrentUser alias
+│   ├── security.py             # Password hashing and JWT creation (pure helpers)
+│   ├── dependencies.py         # get_current_user, CurrentUser alias
 │   ├── exceptions.py           # Domain exceptions (HTTP-agnostic)
 │   ├── seed.py                 # Idempotent sysadmin seed, run on startup
 │   ├── mail.py                 # Async SMTP sender (aiosmtplib + Jinja2)
@@ -328,6 +329,7 @@ STATUS_BY_ERROR = {
     InvalidCredentials: HTTPStatus.UNAUTHORIZED,
 }
 
+
 @app.exception_handler(DomainError)
 def domain_error_handler(request: Request, exc: DomainError):
     status = STATUS_BY_ERROR.get(type(exc), HTTPStatus.BAD_REQUEST)
@@ -346,7 +348,7 @@ Ruff's `FAST002` rule requires `Annotated` dependencies. Each alias lives next t
 # app/database.py
 DbSession = Annotated[AsyncSession, Depends(get_session)]
 
-# app/security.py
+# app/dependencies.py
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ```
 
@@ -362,9 +364,10 @@ One consequence: `Annotated` parameters have no default value, so they must come
 | --- | --- | --- | --- |
 | `GET` | `/` | — | Health/hello endpoint |
 | `POST` | `/users/` | — | Create a user |
-| `GET` | `/users/` | — | List users (paginated) |
-| `PUT` | `/users/{user_id}` | Bearer | Update your own user |
-| `DELETE` | `/users/{user_id}` | Bearer | Delete your own user |
+| `GET` | `/users/` | Bearer | List users (paginated, ordered by id) |
+| `PUT` | `/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user) |
+| `PATCH` | `/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user) |
+| `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user) |
 | `POST` | `/auth/token` | — | Log in, returns an access token |
 | `POST` | `/auth/refresh` | Bearer | Exchange a valid token for a fresh one |
 
@@ -385,7 +388,7 @@ curl http://127.0.0.1:8000/users/ \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-**The `sub` claim holds the email**, not the id — `get_current_user` looks the user up by email.
+**The `sub` claim holds the user id** (as a string) — `get_current_user` in `app/dependencies.py` looks the user up by id, so changing an email does not invalidate tokens and no email is leaked in the JWT.
 
 ### Refresh semantics
 
@@ -516,7 +519,11 @@ await send_email(
     to='ana@example.com',
     subject='Welcome',
     template_name='welcome.html',
-    context={'full_name': 'Ana Souza', 'username': 'ana', 'password': 'Tr0ca-me!'},
+    context={
+        'full_name': 'Ana Souza',
+        'username': 'ana',
+        'password': 'Tr0ca-me!',
+    },
 )
 ```
 
@@ -556,6 +563,7 @@ poetry run pytest --cov-report=term-missing   # show uncovered lines
 def engine():
     with PostgresContainer('postgres:16', driver='psycopg') as postgres:
         yield create_async_engine(postgres.get_connection_url())
+
 
 @pytest_asyncio.fixture
 async def session(engine):
