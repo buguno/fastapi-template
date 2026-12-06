@@ -30,7 +30,12 @@ def faker_session_locale():
 
 
 @pytest.fixture
-def client(session):
+def client(session, monkeypatch):
+    async def no_seed(_session):
+        return None
+
+    monkeypatch.setattr('app.main.seed_sysadmin', no_seed)
+
     def get_session_override():
         return session
 
