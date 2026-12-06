@@ -14,8 +14,8 @@ async def authenticate(
     if not user or not verify_password(password, user.password):
         raise InvalidCredentials('Incorrect email or password')
 
-    return create_access_token(data={'sub': user.email})
+    return create_access_token(data={'sub': str(user.id)})
 
 
 def refresh(user: User) -> str:
-    return create_access_token(data={'sub': user.email})
+    return create_access_token(data={'sub': str(user.id)})

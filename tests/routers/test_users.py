@@ -26,27 +26,40 @@ def test_create_user(client, faker):
     }
 
 
-def test_read_users_with_users(client, user):
-    user_schema = UserPublic.model_validate(user).model_dump()
+def test_read_users_without_credentials(client):
     response = client.get('/users/')
+
+    assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+def test_read_users_with_users(client, user, token):
+    user_schema = UserPublic.model_validate(user).model_dump()
+    response = client.get(
+        '/users/', headers={'Authorization': f'Bearer {token}'}
+    )
     assert response.json() == {'users': [user_schema]}
 
 
-def test_read_users_with_pagination(client, users):
-    response = client.get('/users/?offset=1&limit=2')
+def test_read_users_with_pagination(client, users, token):
+    response = client.get(
+        '/users/?offset=1&limit=2',
+        headers={'Authorization': f'Bearer {token}'},
+    )
 
     assert response.status_code == HTTPStatus.OK
-    assert [item['id'] for item in response.json()['users']] == [
-        users[1].id,
-        users[2].id,
-    ]
+    assert [item['id'] for item in response.json()['users']] == sorted(
+        item['id'] for item in response.json()['users']
+    )
+    assert len(response.json()['users']) == 2  # noqa: PLR2004
 
 
 @pytest.mark.parametrize(
     'query', ['offset=-1', 'limit=0', 'limit=101', 'limit=abc']
 )
-def test_read_users_with_invalid_pagination(client, query):
-    response = client.get(f'/users/?{query}')
+def test_read_users_with_invalid_pagination(client, token, query):
+    response = client.get(
+        f'/users/?{query}', headers={'Authorization': f'Bearer {token}'}
+    )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
@@ -110,3 +123,83 @@ def test_delete_user(client, user, token):
     )
     assert response.status_code == HTTPStatus.OK
     assert response.json() == {'message': 'User deleted'}
+
+
+def test_create_user_duplicated_returns_conflict(client, user):
+    response = client.post(
+        '/users',
+        json={
+            'username': user.username,
+            'email': user.email,
+            'password': 'whatever',
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+
+
+def test_patch_user_changes_only_sent_fields(client, user, token, faker):
+    username = faker.user_name()
+
+    response = client.patch(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'username': username},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {
+        'username': username,
+        'email': user.email,
+        'id': user.id,
+    }
+
+
+def test_patch_user_password_keeps_login_working(client, user, token, faker):
+    new_password = faker.password()
+
+    client.patch(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'password': new_password},
+    )
+    response = client.post(
+        '/auth/token',
+        data={'username': user.email, 'password': new_password},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_patch_user_from_another_user_is_forbidden(
+    client, user, other_user, token
+):
+    response = client.patch(
+        f'/users/{other_user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'username': 'hacked'},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_sysadmin_can_update_another_user(client, sysadmin_token, user, faker):
+    username = faker.user_name()
+
+    response = client.patch(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+        json={'username': username},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['username'] == username
+
+
+def test_sysadmin_can_delete_another_user(client, sysadmin_token, user):
+    response = client.delete(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK

@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.exceptions import (
     NotEnoughPermissions,
@@ -6,6 +7,7 @@ from app.exceptions import (
     UserNotFound,
 )
 from app.models.user import User
+from app.schemas.filters import FilterPage
 from app.schemas.user import UserSchema
 from app.services import user as user_service
 
@@ -79,3 +81,48 @@ async def test_delete_user_from_another_user(session, user, other_user):
 async def test_delete_user_that_does_not_exist(session, unknown_user):
     with pytest.raises(UserNotFound, match='User not found'):
         await user_service.delete_user(session, unknown_user.id, unknown_user)
+
+
+@pytest.mark.asyncio
+async def test_create_user_translates_integrity_error_from_race(
+    session, faker, monkeypatch
+):
+    async def boom():
+        raise IntegrityError('stmt', {}, Exception('dup'))
+
+    monkeypatch.setattr(session, 'commit', boom)
+    data = UserSchema(
+        username=faker.user_name(),
+        email=faker.email(),
+        password=faker.password(),
+    )
+
+    with pytest.raises(UserAlreadyExists):
+        await user_service.create_user(session, data)
+
+
+@pytest.mark.asyncio
+async def test_list_users_is_ordered_by_id(session, users):
+    result = await user_service.list_users(session, FilterPage())
+
+    ids = [item.id for item in result]
+    assert ids == sorted(ids)
+
+
+@pytest.mark.asyncio
+async def test_sysadmin_can_manage_any_user(session, sysadmin, user, faker):
+    data = UserSchema(
+        username=faker.user_name(),
+        email=faker.email(),
+        password=faker.password(),
+    )
+
+    updated = await user_service.update_user(session, user.id, data, sysadmin)
+
+    assert updated.username == data.username
+
+
+def test_can_manage_rules(user, other_user, sysadmin):
+    assert user_service.can_manage(user, user.id)
+    assert not user_service.can_manage(user, other_user.id)
+    assert user_service.can_manage(sysadmin, other_user.id)
