@@ -12,6 +12,9 @@ class User:
     __tablename__ = 'users'
     __table_args__ = (
         CheckConstraint(
+            'username = lower(username)', name='ck_users_username_lowercase'
+        ),
+        CheckConstraint(
             'email = lower(email)', name='ck_users_email_lowercase'
         ),
     )

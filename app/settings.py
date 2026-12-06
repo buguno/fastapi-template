@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     ENVIRONMENT: str = 'development'
     DATABASE_URL: str = Field(init=False)
-    SECRET_KEY: str = Field(init=False)
+    SECRET_KEY: str = Field(init=False, min_length=32)
     ALGORITHM: str = Field(init=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(init=False)
     SYSADMIN_USERNAME: str = Field(init=False)

@@ -1,9 +1,16 @@
 from http import HTTPStatus
 
+import pytest
 from freezegun import freeze_time
 from jwt import decode
 
-from app.security import create_access_token
+from app.security import (
+    DUMMY_PASSWORD_HASH,
+    create_access_token,
+    get_password_hash_async,
+    pwd_context,
+    verify_password_async,
+)
 from app.settings import settings
 
 
@@ -102,3 +109,19 @@ def test_token_subject_is_user_id(client, user):
     )
 
     assert decoded['sub'] == str(user.id)
+
+
+@pytest.mark.asyncio
+async def test_async_hash_round_trip():
+    hashed = await get_password_hash_async('secret-123')
+
+    assert pwd_context.verify('secret-123', hashed)
+    assert await verify_password_async('secret-123', hashed)
+    assert not await verify_password_async('wrong', hashed)
+
+
+@pytest.mark.asyncio
+async def test_dummy_hash_never_matches():
+    assert not await verify_password_async(
+        'dummy-password!', DUMMY_PASSWORD_HASH
+    )

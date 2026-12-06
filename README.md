@@ -132,7 +132,7 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 | --- | --- | --- | --- |
 | `ENVIRONMENT` | No (defaults to `development`) | `production` | When set to `production`, `/docs` and `/redoc` are disabled |
 | `DATABASE_URL` | **Yes** | `postgresql+psycopg://user:pass@localhost:5432/app_db` | Async SQLAlchemy connection URL |
-| `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs |
+| `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs. At least 32 characters, or the app refuses to start |
 | `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
 | `SYSADMIN_USERNAME` | **Yes** | `sysadmin` | Username of the seeded sysadmin |
@@ -381,7 +381,7 @@ One consequence: `Annotated` parameters have no default value, so they must come
 
 ### Authentication flow
 
-1. `POST /auth/token` with form fields `username` (the user's **email**, case-insensitive) and `password`, following the OAuth2 password flow. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. The database enforces it with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
+1. `POST /auth/token` with form fields `username` (the user's **email**, case-insensitive) and `password`, following the OAuth2 password flow. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
 2. The response is `{"access_token": "...", "token_type": "bearer"}`.
 3. Send `Authorization: Bearer <token>` on protected routes.
 4. Call `POST /auth/refresh` before expiry to get a new token.
@@ -778,7 +778,7 @@ The CI needs **no repository secrets or variables**. Every value is a literal in
 env:
   ENVIRONMENT: development
   DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci
-  SECRET_KEY: ci-secret-key
+  SECRET_KEY: ci-secret-key-with-at-least-32-characters
   ALGORITHM: HS256
   ACCESS_TOKEN_EXPIRE_MINUTES: '30'
   SYSADMIN_USERNAME: sysadmin

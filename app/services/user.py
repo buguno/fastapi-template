@@ -7,7 +7,7 @@ from app.models.user import User
 from app.policies.user import ensure_can_delete, ensure_can_manage
 from app.schemas.filters import FilterPage
 from app.schemas.user import UserSchema, UserUpdate
-from app.security import get_password_hash
+from app.security import get_password_hash_async
 
 
 async def _apply_changes(
@@ -24,7 +24,9 @@ async def _apply_changes(
         raise UserNotFound('User not found')
 
     if 'password' in changes:
-        changes['password'] = get_password_hash(changes['password'])
+        changes['password'] = await get_password_hash_async(
+            changes['password']
+        )
 
     try:
         for field, value in changes.items():
@@ -54,7 +56,7 @@ async def create_user(session: AsyncSession, data: UserSchema) -> User:
 
     db_user = User(
         username=data.username,
-        password=get_password_hash(data.password),
+        password=await get_password_hash_async(data.password),
         email=data.email,
     )
     session.add(db_user)

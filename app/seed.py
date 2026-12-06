@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import UserRole
 from app.models.user import User
-from app.security import get_password_hash
+from app.security import get_password_hash_async
 from app.settings import settings
 
 
@@ -16,8 +16,8 @@ async def seed_sysadmin(session: AsyncSession) -> None:
         return
 
     sysadmin = User(
-        username=settings.SYSADMIN_USERNAME,
-        password=get_password_hash(settings.SYSADMIN_PASSWORD),
+        username=settings.SYSADMIN_USERNAME.lower(),
+        password=await get_password_hash_async(settings.SYSADMIN_PASSWORD),
         email=settings.SYSADMIN_EMAIL.lower(),
         role=UserRole.SYSADMIN,
     )

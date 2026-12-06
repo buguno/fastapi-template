@@ -1,10 +1,10 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from app.database import DbSession
-from app.dependencies import CurrentUser
+from app.dependencies import CurrentUser, get_current_user
 from app.schemas.filters import FilterPage
 from app.schemas.message import Message
 from app.schemas.user import UserList, UserPublic, UserSchema, UserUpdate
@@ -19,11 +19,13 @@ async def create_user(data: UserSchema, session: DbSession):
     return new_user
 
 
-@router.get('/', response_model=UserList)
+@router.get(
+    '/',
+    response_model=UserList,
+    dependencies=[Depends(get_current_user)],
+)
 async def read_users(
-    session: DbSession,
-    current_user: CurrentUser,
-    filters: Annotated[FilterPage, Query()],
+    session: DbSession, filters: Annotated[FilterPage, Query()]
 ):
     users = await user_service.list_users(session, filters)
     return {'users': users}

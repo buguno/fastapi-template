@@ -24,3 +24,11 @@ async def test_database_rejects_uppercase_email(session):
 
     with pytest.raises(IntegrityError, match='ck_users_email_lowercase'):
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_database_rejects_uppercase_username(session):
+    session.add(User(username='Upper', email='upper@test.com', password='x'))
+
+    with pytest.raises(IntegrityError, match='ck_users_username_lowercase'):
+        await session.commit()

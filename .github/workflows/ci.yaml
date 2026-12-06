@@ -19,7 +19,7 @@ jobs:
     env:
       ENVIRONMENT: development
       DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci
-      SECRET_KEY: ci-secret-key
+      SECRET_KEY: ci-secret-key-with-at-least-32-characters
       ALGORITHM: HS256
       ACCESS_TOKEN_EXPIRE_MINUTES: '30'
       SYSADMIN_USERNAME: sysadmin
