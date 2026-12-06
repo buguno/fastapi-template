@@ -6,6 +6,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jwt import encode
 from pwdlib import PasswordHash
 
+from app.enums import TokenType
 from app.settings import settings
 
 pwd_context = PasswordHash.recommended()
@@ -33,16 +34,25 @@ async def verify_password_async(
     )
 
 
-def create_access_token(data: dict):
-    to_encode = data.copy()
-    expire = datetime.now(tz=ZoneInfo('UTC')) + timedelta(
-        minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
+def create_token(
+    user_id: int, token_version: int, token_type: TokenType
+) -> str:
+    """Sign a token. The claims are fixed here, callers cannot add any."""
+    now = datetime.now(tz=ZoneInfo('UTC'))
+    lifetime = (
+        timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        if token_type == TokenType.ACCESS
+        else timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     )
-    to_encode.update({'exp': expire})
-    encoded_jwt = encode(
-        to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM
-    )
-    return encoded_jwt
+    payload = {
+        'sub': str(user_id),
+        'type': token_type.value,
+        'ver': token_version,
+        'iat': now,
+        'exp': now + lifetime,
+    }
+
+    return encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 # Verified against when the account does not exist, so a login attempt takes

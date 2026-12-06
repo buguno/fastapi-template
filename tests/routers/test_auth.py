@@ -38,15 +38,41 @@ def test_get_token_with_wrong_password(client, user, faker):
     assert response.json() == {'detail': 'Incorrect email or password'}
 
 
-def test_refresh_token(client, token):
+def login(client, user):
+    response = client.post(
+        '/auth/token',
+        data={'username': user.email, 'password': user.clean_password},
+    )
+    return response.json()
+
+
+def test_login_returns_access_and_refresh_tokens(client, user):
+    tokens = login(client, user)
+
+    assert tokens['access_token'] != tokens['refresh_token']
+    assert tokens['token_type'] == 'bearer'
+
+
+def test_refresh_with_refresh_token(client, user):
+    tokens = login(client, user)
+
     response = client.post(
         '/auth/refresh',
-        headers={'Authorization': f'Bearer {token}'},
+        headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
     )
 
     assert response.status_code == HTTPStatus.OK
-    assert 'access_token' in response.json()
+    assert {'access_token', 'refresh_token'} <= response.json().keys()
     assert response.json()['token_type'] == 'bearer'
+
+
+def test_refresh_rejects_access_token(client, token):
+    response = client.post(
+        '/auth/refresh', headers={'Authorization': f'Bearer {token}'}
+    )
+
+    assert response.status_code == HTTPStatus.UNAUTHORIZED
+    assert response.json() == {'detail': 'Could not validate credentials'}
 
 
 def test_refresh_token_without_credentials(client):
@@ -55,22 +81,67 @@ def test_refresh_token_without_credentials(client):
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
-def test_refresh_token_expired_does_not_renew(client, user):
+def test_refresh_works_after_access_token_expired(client, user):
     with freeze_time('2023-07-14 12:00:00'):
-        response = client.post(
-            '/auth/token',
-            data={'username': user.email, 'password': user.clean_password},
-        )
-        token = response.json()['access_token']
+        tokens = login(client, user)
 
-    with freeze_time('2023-07-14 12:31:00'):
+    with freeze_time('2023-07-14 13:00:00'):
         response = client.post(
             '/auth/refresh',
-            headers={'Authorization': f'Bearer {token}'},
+            headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
+        )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_refresh_token_expires(client, user):
+    with freeze_time('2023-07-14 12:00:00'):
+        tokens = login(client, user)
+
+    with freeze_time('2023-07-22 12:00:00'):
+        response = client.post(
+            '/auth/refresh',
+            headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
         )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
-    assert response.json() == {'detail': 'Could not validate credentials'}
+
+
+def test_password_change_invalidates_old_tokens(client, user, faker):
+    tokens = login(client, user)
+    headers = {'Authorization': f'Bearer {tokens["access_token"]}'}
+
+    client.patch(
+        f'/users/{user.id}',
+        headers=headers,
+        json={'password': faker.password()},
+    )
+
+    assert (
+        client.delete(f'/users/{user.id}', headers=headers).status_code
+        == HTTPStatus.UNAUTHORIZED
+    )
+    assert (
+        client.post(
+            '/auth/refresh',
+            headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
+        ).status_code
+        == HTTPStatus.UNAUTHORIZED
+    )
+
+
+def test_patch_without_password_keeps_tokens_valid(client, user, token, faker):
+    headers = {'Authorization': f'Bearer {token}'}
+
+    client.patch(
+        f'/users/{user.id}',
+        headers=headers,
+        json={'username': faker.user_name()},
+    )
+
+    response = client.get('/users/', headers=headers)
+
+    assert response.status_code == HTTPStatus.OK
 
 
 def test_get_token_with_email_in_different_case(client, user):

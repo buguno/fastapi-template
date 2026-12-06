@@ -24,6 +24,7 @@ async def _apply_changes(
         raise UserNotFound('User not found')
 
     if 'password' in changes:
+        db_user.token_version += 1
         changes['password'] = await get_password_hash_async(
             changes['password']
         )
