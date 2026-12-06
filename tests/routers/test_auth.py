@@ -68,3 +68,15 @@ def test_refresh_token_expired_does_not_renew(client, user):
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
     assert response.json() == {'detail': 'Could not validate credentials'}
+
+
+def test_get_token_with_email_in_different_case(client, user):
+    response = client.post(
+        '/auth/token',
+        data={
+            'username': user.email.upper(),
+            'password': user.clean_password,
+        },
+    )
+
+    assert response.status_code == HTTPStatus.OK

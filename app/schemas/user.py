@@ -1,15 +1,21 @@
-from pydantic import BaseModel, ConfigDict, EmailStr
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr
+
+# Emails are stored and compared in lowercase, so `A@x.com` and `a@x.com`
+# are the same account.
+NormalizedEmail = Annotated[EmailStr, AfterValidator(str.lower)]
 
 
 class UserSchema(BaseModel):
     username: str
-    email: EmailStr
+    email: NormalizedEmail
     password: str
 
 
 class UserUpdate(BaseModel):
     username: str | None = None
-    email: EmailStr | None = None
+    email: NormalizedEmail | None = None
     password: str | None = None
 
 

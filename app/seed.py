@@ -18,7 +18,7 @@ async def seed_sysadmin(session: AsyncSession) -> None:
     sysadmin = User(
         username=settings.SYSADMIN_USERNAME,
         password=get_password_hash(settings.SYSADMIN_PASSWORD),
-        email=settings.SYSADMIN_EMAIL,
+        email=settings.SYSADMIN_EMAIL.lower(),
         role=UserRole.SYSADMIN,
     )
 
