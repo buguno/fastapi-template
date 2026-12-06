@@ -18,6 +18,8 @@ Everything in this repository is meant to be copied, renamed and extended.
 - [Architecture](#architecture)
 - [API reference](#api-reference)
 - [Database and migrations](#database-and-migrations)
+- [Sysadmin seed](#sysadmin-seed)
+- [Email](#email)
 - [Testing](#testing)
 - [Tooling and configuration](#tooling-and-configuration)
 - [Continuous integration](#continuous-integration)
@@ -34,9 +36,11 @@ Everything in this repository is meant to be copied, renamed and extended.
 - **Layered architecture** — routers handle HTTP, services hold business rules, models hold persistence. Services never import FastAPI.
 - **Domain exceptions** — business errors are raised as plain Python exceptions and translated to HTTP status codes by a single global handler.
 - **JWT authentication** — login, token refresh, password hashing with Argon2, and a reusable `CurrentUser` dependency.
+- **Sysadmin bootstrap** — a `UserRole` enum and an idempotent startup seed create the first privileged user from environment variables.
+- **Transactional email** — an async SMTP sender with autoescaped Jinja2 templates and a dark-mode-ready welcome email.
 - **100% test coverage** — statements and branches, enforced across the whole `app/` package.
 - **Real PostgreSQL in tests** — Testcontainers spins up a throwaway database, so tests exercise the same engine as production.
-- **Ready-made tooling** — Ruff (lint + format), typos, Alembic, Dependabot and a GitHub Actions pipeline.
+- **Ready-made tooling** — Ruff (lint + format), typos, Alembic, Dependabot and a pull-request CI gate that must pass before anything reaches `master`.
 
 ---
 
@@ -51,6 +55,7 @@ Everything in this repository is meant to be copied, renamed and extended.
 | Migrations | Alembic (async template) |
 | Settings | pydantic-settings |
 | Auth | PyJWT + pwdlib (Argon2) |
+| Email | aiosmtplib + Jinja2 |
 | Dependency manager | Poetry 2.x |
 | Task runner | poethepoet (Poetry plugin) |
 | Lint + format | Ruff |
@@ -92,7 +97,8 @@ poetry install
 # 2. Create your local environment file
 cp .env.example .env
 
-# 3. Edit .env with your database credentials and a fresh secret key
+# 3. Edit .env: database credentials, a fresh secret key, the sysadmin
+#    account and the SMTP settings (see Environment variables)
 
 # 4. Apply migrations
 poetry run alembic upgrade head
@@ -124,6 +130,15 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 | `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs |
 | `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
+| `SYSADMIN_USERNAME` | **Yes** | `sysadmin` | Username of the seeded sysadmin |
+| `SYSADMIN_EMAIL` | **Yes** | `sysadmin@email.com` | Email of the seeded sysadmin, used to log in |
+| `SYSADMIN_PASSWORD` | **Yes** | a strong password | Password of the seeded sysadmin |
+| `SMTP_HOST` | **Yes** | `smtp.example.com` | SMTP server host |
+| `SMTP_PORT` | No (defaults to `587`) | `587` | SMTP server port |
+| `SMTP_USER` | **Yes** | `user@example.com` | SMTP login |
+| `SMTP_PASSWORD` | **Yes** | a strong password | SMTP password |
+| `SMTP_FROM` | **Yes** | `no-reply@example.com` | `From` address of outgoing email |
+| `SMTP_USE_TLS` | No (defaults to `true`) | `true` | Upgrade the connection with STARTTLS |
 
 Generate a secret key from a Python shell:
 
@@ -145,6 +160,8 @@ Two things worth knowing:
 
 - **The URL driver matters.** It must be an async dialect (`postgresql+psycopg://`). A plain `postgresql://` URL fails at import time, because `create_async_engine` rejects sync drivers.
 - **`.env` is gitignored**, `.env.example` is committed. Never commit real credentials.
+- **Every variable marked required has no default.** The app fails at import with `Field required` if one is missing, so existing `.env` files need the `SYSADMIN_*` and `SMTP_*` keys copied from `.env.example`.
+- **Change `SYSADMIN_PASSWORD` before deploying.** The value in `.env.example` is a placeholder; see [Sysadmin seed](#sysadmin-seed).
 
 ### Disabling the docs in production
 
@@ -191,13 +208,21 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 .
 ├── .github/
 │   ├── dependabot.yml          # Weekly pip dependency updates
-│   └── workflows/pipeline.yaml # CI: lint + tests
+│   └── workflows/ci.yaml       # CI on pull requests: lint + tests
 ├── app/
 │   ├── main.py                 # App factory, router wiring, exception handler
 │   ├── settings.py             # Pydantic settings loaded from .env
 │   ├── database.py             # Async engine, get_session dependency, DbSession alias
 │   ├── security.py             # Password hashing, JWT, get_current_user, CurrentUser alias
 │   ├── exceptions.py           # Domain exceptions (HTTP-agnostic)
+│   ├── seed.py                 # Idempotent sysadmin seed, run on startup
+│   ├── mail.py                 # Async SMTP sender (aiosmtplib + Jinja2)
+│   ├── enums/
+│   │   ├── user.py             # UserRole
+│   │   └── __init__.py         # Re-exports
+│   ├── templates/
+│   │   └── emails/
+│   │       └── welcome.html    # Welcome email (table layout, inline CSS)
 │   ├── models/
 │   │   ├── base.py             # table_registry (SQLAlchemy registry)
 │   │   ├── user.py             # User model
@@ -220,6 +245,8 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── test_main.py            # Root endpoint
 │   ├── test_database.py        # get_session dependency
 │   ├── test_security.py        # JWT behaviour
+│   ├── test_seed.py            # Sysadmin seed
+│   ├── test_mail.py            # Email rendering and sending
 │   ├── routers/                # HTTP-level tests
 │   └── services/               # Unit tests for business rules
 ├── .editorconfig
@@ -384,6 +411,8 @@ The `le=100` ceiling is deliberate: without it, `?limit=999999` would drag the w
 
 `PUT` and `DELETE` on `/users/{user_id}` only allow users to act on **their own** record. A mismatch raises `NotEnoughPermissions` → `403`.
 
+`User.role` is stored but not enforced: a sysadmin is treated like any other user. Role-based rules, such as letting a sysadmin manage other users, are left for you to add.
+
 ### Error responses
 
 | Status | When |
@@ -413,11 +442,23 @@ class User:
     username: Mapped[str] = mapped_column(unique=True)
     password: Mapped[str]
     email: Mapped[str] = mapped_column(unique=True)
-    created_at: Mapped[datetime] = mapped_column(init=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(init=False, server_default=func.now())
+    role: Mapped[UserRole] = mapped_column(
+        Enum(UserRole, native_enum=False, length=20),
+        default=UserRole.USER,
+        server_default=UserRole.USER.name,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        init=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        init=False, server_default=func.now(), onupdate=func.now()
+    )
 ```
 
-`updated_at` currently only has `server_default`, so it is set on insert but **not** refreshed on update. Add `onupdate=func.now()` if you want true modification tracking — and see the note in [Testing](#testing) about the time mock.
+- **`role`** is stored as a `VARCHAR` (`native_enum=False`), not a PostgreSQL enum type, so adding a role later is a plain migration instead of an `ALTER TYPE`.
+- **`updated_at`** is refreshed on update through `onupdate=func.now()` — see the note in [Testing](#testing) about the time mock.
+
+Enums live in `app/enums/`, one module per domain, and are re-exported from `app/enums/__init__.py`. They sit outside `app/models/` so schemas and services can import them without loading the ORM.
 
 ### Alembic
 
@@ -447,6 +488,53 @@ poetry run alembic history
 **Always review autogenerated migrations.** Alembic does not detect every change — renames appear as drop + create, and server defaults or constraint changes are often missed.
 
 `migrations/` is excluded from Ruff (`extend-exclude`), because Alembic generates files in its own style (double quotes, long lines). Fighting that on every `revision` is not worth it.
+
+---
+
+## Sysadmin seed
+
+`seed_sysadmin` in `app/seed.py` runs from the FastAPI lifespan on every startup. If no user with `UserRole.SYSADMIN` exists, it creates one from `SYSADMIN_USERNAME`, `SYSADMIN_EMAIL` and `SYSADMIN_PASSWORD`. If one exists, it does nothing, so restarts are safe and changing the variables later does not overwrite the account.
+
+The template seeds a sysadmin only. It does not seed an ordinary demo user, because a known password that ships by accident is worse than having to create a user on purpose.
+
+Things to know before relying on it:
+
+- **No endpoint checks `role` yet.** A sysadmin has no extra permissions today. See [Authorization rules](#authorization-rules).
+- **The seed runs in every environment.** If you deploy with the placeholder from `.env.example`, the sysadmin has a known password. Set a real one, or add a startup check that refuses weak defaults when `ENVIRONMENT=production`.
+- **Tests skip it.** The `client` fixture replaces `seed_sysadmin` with a no-op so the lifespan never touches the real `DATABASE_URL`. `tests/test_seed.py` calls the function directly against the test database.
+
+---
+
+## Email
+
+`send_email` in `app/mail.py` renders a Jinja2 template from `app/templates/emails/` and sends it through `aiosmtplib`, using the `SMTP_*` settings.
+
+```python
+from app.mail import send_email
+
+await send_email(
+    to='ana@example.com',
+    subject='Welcome',
+    template_name='welcome.html',
+    context={'full_name': 'Ana Souza', 'username': 'ana', 'password': 'Tr0ca-me!'},
+)
+```
+
+- **Autoescaping is on** for `.html`, so values such as `full_name` cannot inject markup.
+- **The message is HTML only.** Adding a `text/plain` alternative would lower the chance of landing in spam.
+- **`welcome.html` is built for email clients**: table layout, inline CSS, no JavaScript, no external fonts or images, and a `prefers-color-scheme: dark` variant. Outlook desktop ignores `border-radius` and `max-width`, so it shows square corners and a fixed 560 px width.
+- **It contains a plain-text temporary password.** For a public product, a "set your password" link with a single-use token is safer.
+
+The template has Jinja placeholders, so opening the file in a browser shows them literally. Render it first to preview:
+
+```bash
+poetry run python -c "
+from app.mail import _env
+html = _env.get_template('welcome.html').render(
+    full_name='Ana Souza', username='ana', password='Tr0ca-me!')
+open('/tmp/welcome_preview.html', 'w').write(html)
+" && open /tmp/welcome_preview.html
+```
 
 ---
 
@@ -489,7 +577,7 @@ The container fixture is deliberately **synchronous**: an async fixture with `sc
 | --- | --- | --- |
 | `engine` | session | Async engine bound to the Testcontainers database |
 | `session` | function | `AsyncSession` with a freshly created schema |
-| `client` | function | `TestClient` with `get_session` overridden to use the test session |
+| `client` | function | `TestClient` with `get_session` overridden to use the test session, and the startup seed disabled |
 | `user` | function | A persisted user; `user.clean_password` holds the plaintext password |
 | `other_user` | function | A second persisted user, for permission tests |
 | `users` | function | Four persisted users, for pagination tests |
@@ -513,18 +601,19 @@ This is genuine monkey patching — the attribute does not exist on the model. S
 `tests/conftest.py` defines a factory-boy factory used to build (not persist) users:
 
 ```python
-class UserFactory(factory.Factory):
-    class Meta:
-        model = User
-
-    username = factory.Sequence(lambda n: f'test{n}')
-    email = factory.LazyAttribute(lambda obj: f'{obj.username}@test.com')
-    password = factory.LazyAttribute(lambda obj: f'{obj.username}!secret')
+UserFactory = make_factory(
+    User,
+    username=Sequence(lambda n: f'test{n}'),
+    email=LazyAttribute(lambda obj: f'{obj.username}@test.com'),
+    password=LazyAttribute(lambda obj: f'{obj.username}!secret'),
+)
 ```
 
-Two deliberate choices:
+Three deliberate choices:
 
-- It inherits from `factory.Factory`, not `SQLAlchemyModelFactory`, because **factory-boy does not support `AsyncSession`**. Persistence is the fixture's job.
+- It builds a plain `Factory`, not a `SQLAlchemyModelFactory`, because **factory-boy does not support `AsyncSession`**. Persistence is the fixture's job.
+- It uses `make_factory` instead of a `class UserFactory(Factory)` with an inner `Meta`. Pylance reports that `Meta` overrides `Factory.Meta`, and subclassing `Factory.Meta` is not an option because the attribute does not exist at runtime. The trade-off is that `make_factory` is typed as returning `NoReturn`, so `build_batch` triggers a type error. The `users` fixture uses a list comprehension of `UserFactory.build()` instead.
+- The names are imported from `factory.declarations` and `factory.helpers`, because the top-level `factory` package does not export them in a way Pylance accepts.
 - `Sequence` is used instead of `factory.Faker` for the unique columns. Sequences guarantee uniqueness by construction; random Faker values can collide and cause flaky `UNIQUE` violations.
 
 Note that `factory.Faker` keeps its **own** Faker instance, separate from the pytest fixture — the `pt_BR` locale does not reach it. Use `factory.Faker.override_default_locale('pt_BR')` if you switch to it.
@@ -563,7 +652,7 @@ The 31-minute gap is tied to `ACCESS_TOKEN_EXPIRE_MINUTES=30`. Raising that valu
 
 - `tests/routers/` — HTTP level, through `TestClient`: status codes, JSON bodies, auth headers.
 - `tests/services/` — unit level, through `session` only: business rules and domain exceptions.
-- `tests/test_security.py`, `tests/test_database.py`, `tests/test_main.py` — the corresponding top-level modules.
+- `tests/test_security.py`, `tests/test_database.py`, `tests/test_main.py`, `tests/test_seed.py`, `tests/test_mail.py` — the corresponding top-level modules. `test_mail.py` mocks `aiosmtplib.send`, so no email leaves the machine.
 
 Router tests already exercise the happy paths of the services. The service tests exist for the error branches — including two (`UserNotFound` on update/delete) that are **unreachable through the API**, because the permission check runs first and guarantees the user exists. Those tests use an unpersisted `unknown_user` fixture with a fabricated id.
 
@@ -631,28 +720,67 @@ poetry install
 
 ## Continuous integration
 
-`.github/workflows/pipeline.yaml` runs on every push and pull request: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `poetry test`.
+`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `poetry test`. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
 
 The plugin injection step is required. Without `pipx inject poetry "poethepoet[poetry_plugin]"`, the runner fails with `The requested command test does not exist` — `poethepoet` is a Poetry plugin, not a project dependency.
 
+### Requiring the check before merge
+
+The workflow alone does not block anything. Blocking is a GitHub repository setting: a **ruleset** on the default branch that requires the `test` status check. With `gh`:
+
+```bash
+gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'EOF'
+{
+  "name": "require-ci-before-merge",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [ { "context": "test" } ]
+      }
+    }
+  ]
+}
+EOF
+```
+
+- The `context` must match the job's `name:` (`test`). Renaming the job without updating the ruleset leaves every PR waiting on a check that never reports.
+- **Do not add a `paths:` filter to the workflow.** A required check that is skipped blocks the PR forever.
+- An empty `bypass_actors` list means repository admins cannot skip the check either.
+- The rule only applies to the default branch. Pushes to feature branches are unaffected.
+
 ### CI environment variables
 
-The test suite does **not** connect to `DATABASE_URL` — Testcontainers provides its own database. That variable only exists because `app/database.py` calls `create_async_engine(settings.DATABASE_URL)` at import time, and the engine is lazy, so it never actually connects.
-
-It therefore only has to be a **syntactically valid async URL**. Do not point CI at a production database: it would expose real credentials to every pull request build for no benefit. The same applies to `SECRET_KEY`, which in tests only signs throwaway tokens.
-
-Plain literals are the safer choice:
+The CI needs **no repository secrets or variables**. Every value is a literal in the workflow:
 
 ```yaml
 env:
   ENVIRONMENT: development
   DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci
-  SECRET_KEY: ci-secret-key-not-used-in-production
+  SECRET_KEY: ci-secret-key
   ALGORITHM: HS256
-  ACCESS_TOKEN_EXPIRE_MINUTES: 30
+  ACCESS_TOKEN_EXPIRE_MINUTES: '30'
+  SYSADMIN_USERNAME: sysadmin
+  SYSADMIN_EMAIL: sysadmin@example.com
+  SYSADMIN_PASSWORD: ci-password
+  SMTP_HOST: smtp.example.com
+  SMTP_USER: ci@example.com
+  SMTP_PASSWORD: ci-password
+  SMTP_FROM: no-reply@example.com
 ```
 
-Beware of `${{ vars.X }}` for `ALGORITHM` and `ACCESS_TOKEN_EXPIRE_MINUTES`: since every settings field is required, an unset repository variable expands to an **empty string**, and `ACCESS_TOKEN_EXPIRE_MINUTES=''` raises a `ValidationError` at import.
+Why literals:
+
+- The test suite does **not** connect to `DATABASE_URL` — Testcontainers provides its own database. The variable only exists because `app/database.py` calls `create_async_engine(settings.DATABASE_URL)` at import time, and the engine is lazy, so it never actually connects. It only has to be a **syntactically valid async URL**.
+- SMTP is mocked and the startup seed is skipped, so no SMTP or sysadmin value is ever used.
+- Pointing CI at real credentials would expose them to every pull request build for no benefit.
+- **Dependabot and fork PRs cannot read repository secrets.** With a required check, a workflow that depends on `secrets.*` would fail on every Dependabot PR and make it impossible to merge.
+- `${{ vars.X }}` is also risky: every settings field without a default is required, so an unset repository variable expands to an **empty string**, and `ACCESS_TOKEN_EXPIRE_MINUTES=''` raises a `ValidationError` at import.
 
 Two possible improvements: cache the Poetry virtualenv, and add a CI-specific task that skips the `coverage html` step (nothing consumes the HTML report on a runner).
 
@@ -699,6 +827,8 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 
 **`Field(init=False)` in settings.** `Settings()` takes no arguments, but Pylance synthesizes an `__init__` from the model fields and reports missing arguments. `init=False` removes them from that synthetic signature. The trade-off is that you can no longer construct `Settings(DATABASE_URL=...)` explicitly — `# type: ignore[call-arg]` on the instantiation is the alternative if you want to keep that door open.
 
+**The sysadmin seed runs on every startup.** It is idempotent, but it also means the app needs a reachable database and valid `SYSADMIN_*` values to boot, and a placeholder password reaches production if you forget to change it.
+
 **`UserNotFound` is currently dead code** on the API surface, for the reason given in [Testing](#testing). It is kept as a guard for future admin routes that would edit other users.
 
 **`package-mode = false`.** This is an application, not a distributable library, so Poetry does not try to install the project itself. Without it, `poetry install` fails with `No file/folder found for package fastapi-template`, since the code lives in `app/` rather than `fastapi_template/`.
@@ -710,7 +840,7 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 ### Adding a resource
 
 1. **Model** — create `app/models/<resource>.py` and import `table_registry` from `app.models.base`.
-2. **Re-export** — add it to `app/models/__init__.py` and to `__all__`.
+2. **Re-export** — add it to `app/models/__init__.py` and to `__all__`. If it needs an enum, put it in `app/enums/<domain>.py` and re-export it from `app/enums/__init__.py`.
 3. **Migration** — `poetry run alembic revision --autogenerate -m "create <resource> table"`, then review the output.
 4. **Schemas** — create `app/schemas/<resource>.py` with the input/output models.
 5. **Service** — create `app/services/<resource>.py`. Take `AsyncSession` as the first argument, raise domain exceptions, import nothing from FastAPI.
