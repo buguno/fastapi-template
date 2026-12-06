@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.database import DbSession
+from app.dependencies import CurrentUser
 from app.schemas.token import Token
-from app.security import CurrentUser
 from app.services import auth as auth_service
 
 router = APIRouter(prefix='/auth', tags=['auth'])
