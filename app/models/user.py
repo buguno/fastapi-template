@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Enum, ForeignKey, func
+from sqlalchemy import Enum, func
 from sqlalchemy.orm import Mapped, mapped_as_dataclass, mapped_column
 
 from app.enums import UserRole
@@ -19,9 +19,6 @@ class User:
         Enum(UserRole, native_enum=False, length=20),
         default=UserRole.USER,
         server_default=UserRole.USER.name,
-    )
-    created_by_id: Mapped[int | None] = mapped_column(
-        ForeignKey('users.id', ondelete='SET NULL'), default=None
     )
     created_at: Mapped[datetime] = mapped_column(
         init=False, server_default=func.now()

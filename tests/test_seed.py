@@ -20,7 +20,6 @@ async def test_seed_sysadmin_creates_once(session):
 
     assert len(admins) == 1
     assert admins[0].email == settings.SYSADMIN_EMAIL
-    assert admins[0].created_by_id is None
 
 
 @pytest.mark.asyncio
