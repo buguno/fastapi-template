@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from testcontainers.postgres import PostgresContainer
 
 from app.database import get_session
+from app.enums import UserRole
 from app.main import app
 from app.models import User, table_registry
 from app.security import get_password_hash
@@ -134,5 +135,30 @@ def token(client, user):
     response = client.post(
         '/auth/token',
         data={'username': user.email, 'password': user.clean_password},
+    )
+    return response.json()['access_token']
+
+
+@pytest_asyncio.fixture
+async def sysadmin(session, faker):
+    password = faker.password()
+    sysadmin = UserFactory(
+        password=get_password_hash(password), role=UserRole.SYSADMIN
+    )
+
+    session.add(sysadmin)
+    await session.commit()
+    await session.refresh(sysadmin)
+
+    sysadmin.clean_password = password
+
+    return sysadmin
+
+
+@pytest.fixture
+def sysadmin_token(client, sysadmin):
+    response = client.post(
+        '/auth/token',
+        data={'username': sysadmin.email, 'password': sysadmin.clean_password},
     )
     return response.json()['access_token']

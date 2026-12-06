@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.enums import UserRole
 from app.exceptions import (
     NotEnoughPermissions,
     UserAlreadyExists,
@@ -9,8 +10,48 @@ from app.exceptions import (
 )
 from app.models.user import User
 from app.schemas.filters import FilterPage
-from app.schemas.user import UserSchema
+from app.schemas.user import UserSchema, UserUpdate
 from app.security import get_password_hash
+
+
+async def _apply_changes(
+    session: AsyncSession,
+    user_id: int,
+    changes: dict[str, str],
+    current_user: User,
+) -> User:
+    ensure_can_manage(current_user, user_id)
+
+    db_user = await session.scalar(select(User).where(User.id == user_id))
+
+    if not db_user:
+        raise UserNotFound('User not found')
+
+    if 'password' in changes:
+        changes['password'] = get_password_hash(changes['password'])
+
+    try:
+        for field, value in changes.items():
+            setattr(db_user, field, value)
+
+        await session.commit()
+        await session.refresh(db_user)
+
+    except IntegrityError:
+        await session.rollback()
+        raise UserAlreadyExists('Username or Email already exists')
+
+    return db_user
+
+
+def can_manage(current_user: User, user_id: int) -> bool:
+    """A user manages itself; a sysadmin manages everyone."""
+    return current_user.role == UserRole.SYSADMIN or current_user.id == user_id
+
+
+def ensure_can_manage(current_user: User, user_id: int) -> None:
+    if not can_manage(current_user, user_id):
+        raise NotEnoughPermissions('Not enough permissions')
 
 
 async def create_user(session: AsyncSession, data: UserSchema) -> User:
@@ -31,7 +72,14 @@ async def create_user(session: AsyncSession, data: UserSchema) -> User:
         email=data.email,
     )
     session.add(db_user)
-    await session.commit()
+
+    try:
+        await session.commit()
+
+    except IntegrityError:
+        await session.rollback()
+        raise UserAlreadyExists('Username or Email already exists')
+
     await session.refresh(db_user)
 
     return db_user
@@ -39,7 +87,10 @@ async def create_user(session: AsyncSession, data: UserSchema) -> User:
 
 async def list_users(session: AsyncSession, filters: FilterPage) -> list[User]:
     query = await session.scalars(
-        select(User).offset(filters.offset).limit(filters.limit)
+        select(User)
+        .order_by(User.id)
+        .offset(filters.offset)
+        .limit(filters.limit)
     )
     users = query.all()
 
@@ -49,33 +100,27 @@ async def list_users(session: AsyncSession, filters: FilterPage) -> list[User]:
 async def update_user(
     session: AsyncSession, user_id: int, data: UserSchema, current_user: User
 ) -> User:
-    if current_user.id != user_id:
-        raise NotEnoughPermissions('Not enough permissions')
+    return await _apply_changes(
+        session, user_id, data.model_dump(), current_user
+    )
 
-    db_user = await session.scalar(select(User).where(User.id == user_id))
 
-    if not db_user:
-        raise UserNotFound('User not found')
+async def patch_user(
+    session: AsyncSession, user_id: int, data: UserUpdate, current_user: User
+) -> User:
+    changes = {
+        field: value
+        for field, value in data.model_dump(exclude_unset=True).items()
+        if value is not None
+    }
 
-    try:
-        db_user.username = data.username
-        db_user.password = get_password_hash(data.password)
-        db_user.email = data.email
-        await session.commit()
-        await session.refresh(db_user)
-
-    except IntegrityError:
-        await session.rollback()
-        raise UserAlreadyExists('Username or Email already exists')
-
-    return db_user
+    return await _apply_changes(session, user_id, changes, current_user)
 
 
 async def delete_user(
     session: AsyncSession, user_id: int, current_user: User
 ) -> None:
-    if current_user.id != user_id:
-        raise NotEnoughPermissions('Not enough permissions')
+    ensure_can_manage(current_user, user_id)
 
     db_user = await session.scalar(select(User).where(User.id == user_id))
 

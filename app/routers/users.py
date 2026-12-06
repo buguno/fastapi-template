@@ -4,10 +4,10 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from app.database import DbSession
+from app.dependencies import CurrentUser
 from app.schemas.filters import FilterPage
 from app.schemas.message import Message
-from app.schemas.user import UserList, UserPublic, UserSchema
-from app.security import CurrentUser
+from app.schemas.user import UserList, UserPublic, UserSchema, UserUpdate
 from app.services import user as user_service
 
 router = APIRouter(prefix='/users', tags=['users'])
@@ -21,7 +21,9 @@ async def create_user(data: UserSchema, session: DbSession):
 
 @router.get('/', response_model=UserList)
 async def read_users(
-    session: DbSession, filters: Annotated[FilterPage, Query()]
+    session: DbSession,
+    current_user: CurrentUser,
+    filters: Annotated[FilterPage, Query()],
 ):
     users = await user_service.list_users(session, filters)
     return {'users': users}
@@ -38,6 +40,19 @@ async def update_user(
         session, user_id, data, current_user
     )
     return updated_user
+
+
+@router.patch('/{user_id}', response_model=UserPublic)
+async def patch_user(
+    user_id: int,
+    data: UserUpdate,
+    session: DbSession,
+    current_user: CurrentUser,
+):
+    patched_user = await user_service.patch_user(
+        session, user_id, data, current_user
+    )
+    return patched_user
 
 
 @router.delete('/{user_id}', response_model=Message)
