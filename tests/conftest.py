@@ -162,3 +162,16 @@ def sysadmin_token(client, sysadmin):
         data={'username': sysadmin.email, 'password': sysadmin.clean_password},
     )
     return response.json()['access_token']
+
+
+@pytest_asyncio.fixture
+async def other_sysadmin(session, faker):
+    other = UserFactory(
+        password=get_password_hash(faker.password()), role=UserRole.SYSADMIN
+    )
+
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+
+    return other

@@ -19,7 +19,7 @@ async def test_seed_sysadmin_creates_once(session):
     ).all()
 
     assert len(admins) == 1
-    assert admins[0].email == settings.SYSADMIN_EMAIL
+    assert admins[0].email == settings.SYSADMIN_EMAIL.lower()
 
 
 @pytest.mark.asyncio

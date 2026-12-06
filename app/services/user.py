@@ -2,13 +2,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.enums import UserRole
-from app.exceptions import (
-    NotEnoughPermissions,
-    UserAlreadyExists,
-    UserNotFound,
-)
+from app.exceptions import UserAlreadyExists, UserNotFound
 from app.models.user import User
+from app.policies.user import ensure_can_delete, ensure_can_manage
 from app.schemas.filters import FilterPage
 from app.schemas.user import UserSchema, UserUpdate
 from app.security import get_password_hash
@@ -42,16 +38,6 @@ async def _apply_changes(
         raise UserAlreadyExists('Username or Email already exists')
 
     return db_user
-
-
-def can_manage(current_user: User, user_id: int) -> bool:
-    """A user manages itself; a sysadmin manages everyone."""
-    return current_user.role == UserRole.SYSADMIN or current_user.id == user_id
-
-
-def ensure_can_manage(current_user: User, user_id: int) -> None:
-    if not can_manage(current_user, user_id):
-        raise NotEnoughPermissions('Not enough permissions')
 
 
 async def create_user(session: AsyncSession, data: UserSchema) -> User:
@@ -127,5 +113,6 @@ async def delete_user(
     if not db_user:
         raise UserNotFound('User not found')
 
+    await ensure_can_delete(session, current_user, db_user)
     await session.delete(db_user)
     await session.commit()

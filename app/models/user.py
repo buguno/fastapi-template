@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Enum, func
+from sqlalchemy import CheckConstraint, Enum, func
 from sqlalchemy.orm import Mapped, mapped_as_dataclass, mapped_column
 
 from app.enums import UserRole
@@ -10,6 +10,11 @@ from app.models import table_registry
 @mapped_as_dataclass(table_registry)
 class User:
     __tablename__ = 'users'
+    __table_args__ = (
+        CheckConstraint(
+            'email = lower(email)', name='ck_users_email_lowercase'
+        ),
+    )
 
     id: Mapped[int] = mapped_column(init=False, primary_key=True)
     username: Mapped[str] = mapped_column(unique=True)

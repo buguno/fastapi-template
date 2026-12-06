@@ -9,7 +9,9 @@ from app.security import create_access_token, verify_password
 async def authenticate(
     session: AsyncSession, email: str, password: str
 ) -> str:
-    user = await session.scalar(select(User).where(User.email == email))
+    user = await session.scalar(
+        select(User).where(User.email == email.lower())
+    )
 
     if not user or not verify_password(password, user.password):
         raise InvalidCredentials('Incorrect email or password')

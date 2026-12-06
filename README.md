@@ -100,12 +100,17 @@ cp .env.example .env
 # 3. Edit .env: database credentials, a fresh secret key, the sysadmin
 #    account and the SMTP settings (see Environment variables)
 
-# 4. Apply migrations
+# 4. Start PostgreSQL (credentials match DATABASE_URL in .env.example)
+docker compose up -d --wait
+
+# 5. Apply migrations
 poetry run alembic upgrade head
 
-# 5. Run the development server
+# 6. Run the development server
 poetry serve
 ```
+
+`compose.yaml` runs `postgres:16` with a named volume (`pgdata`), so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. If port `5432` is already in use on your machine, change the left side of `ports` in `compose.yaml` and the port in `DATABASE_URL`.
 
 The API is then available at `http://127.0.0.1:8000`, with interactive docs at `/docs` and `/redoc`.
 
@@ -218,6 +223,8 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── exceptions.py           # Domain exceptions (HTTP-agnostic)
 │   ├── seed.py                 # Idempotent sysadmin seed, run on startup
 │   ├── mail.py                 # Async SMTP sender (aiosmtplib + Jinja2)
+│   ├── policies/
+│   │   └── user.py             # Who may manage/delete whom (can_manage, ensure_can_delete)
 │   ├── enums/
 │   │   ├── user.py             # UserRole
 │   │   └── __init__.py         # Re-exports
@@ -250,6 +257,7 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── test_mail.py            # Email rendering and sending
 │   ├── routers/                # HTTP-level tests
 │   └── services/               # Unit tests for business rules
+├── compose.yaml                # Local PostgreSQL for development
 ├── .editorconfig
 ├── .env.example
 ├── alembic.ini
@@ -362,18 +370,18 @@ One consequence: `Annotated` parameters have no default value, so they must come
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/` | — | Health/hello endpoint |
+| `GET` | `/health` | — | Liveness plus database ping; `503` if the database is unreachable |
 | `POST` | `/users/` | — | Create a user |
 | `GET` | `/users/` | Bearer | List users (paginated, ordered by id) |
 | `PUT` | `/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user) |
 | `PATCH` | `/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user) |
-| `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user) |
+| `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user; the last SYSADMIN cannot be deleted, `409`) |
 | `POST` | `/auth/token` | — | Log in, returns an access token |
 | `POST` | `/auth/refresh` | Bearer | Exchange a valid token for a fresh one |
 
 ### Authentication flow
 
-1. `POST /auth/token` with form fields `username` (the user's **email**) and `password`, following the OAuth2 password flow.
+1. `POST /auth/token` with form fields `username` (the user's **email**, case-insensitive) and `password`, following the OAuth2 password flow. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. The database enforces it with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
 2. The response is `{"access_token": "...", "token_type": "bearer"}`.
 3. Send `Authorization: Bearer <token>` on protected routes.
 4. Call `POST /auth/refresh` before expiry to get a new token.
