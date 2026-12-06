@@ -2,6 +2,9 @@ from http import HTTPStatus
 
 from freezegun import freeze_time
 
+from app.security import DUMMY_PASSWORD_HASH
+from app.services import auth
+
 
 def test_get_token(client, user):
     response = client.post(
@@ -80,3 +83,24 @@ def test_get_token_with_email_in_different_case(client, user):
     )
 
     assert response.status_code == HTTPStatus.OK
+
+
+def test_login_verifies_a_hash_even_for_unknown_email(
+    client, monkeypatch, faker
+):
+    verified = []
+    real_verify = auth.verify_password_async
+
+    async def spy(plain, hashed):
+        verified.append(hashed)
+        return await real_verify(plain, hashed)
+
+    monkeypatch.setattr(auth, 'verify_password_async', spy)
+
+    response = client.post(
+        '/auth/token',
+        data={'username': faker.email(), 'password': faker.password()},
+    )
+
+    assert response.status_code == HTTPStatus.UNAUTHORIZED
+    assert verified == [DUMMY_PASSWORD_HASH]

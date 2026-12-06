@@ -14,7 +14,7 @@ from app.database import get_session
 from app.enums import UserRole
 from app.main import app
 from app.models import User, table_registry
-from app.security import get_password_hash
+from app.security import pwd_context
 
 UserFactory = make_factory(
     User,
@@ -89,7 +89,7 @@ def mock_db_time():
 @pytest_asyncio.fixture
 async def user(session, faker):
     password = faker.password()
-    user = UserFactory(password=get_password_hash(password))
+    user = UserFactory(password=pwd_context.hash(password))
 
     session.add(user)
     await session.commit()
@@ -103,7 +103,7 @@ async def user(session, faker):
 @pytest_asyncio.fixture
 async def other_user(session, faker):
     password = faker.password()
-    user = UserFactory(password=get_password_hash(password))
+    user = UserFactory(password=pwd_context.hash(password))
 
     session.add(user)
     await session.commit()
@@ -119,7 +119,7 @@ async def users(session):
     users = [UserFactory.build() for _ in range(4)]
 
     for user in users:
-        user.password = get_password_hash(user.password)
+        user.password = pwd_context.hash(user.password)
 
     session.add_all(users)
     await session.commit()
@@ -143,7 +143,7 @@ def token(client, user):
 async def sysadmin(session, faker):
     password = faker.password()
     sysadmin = UserFactory(
-        password=get_password_hash(password), role=UserRole.SYSADMIN
+        password=pwd_context.hash(password), role=UserRole.SYSADMIN
     )
 
     session.add(sysadmin)
@@ -167,7 +167,7 @@ def sysadmin_token(client, sysadmin):
 @pytest_asyncio.fixture
 async def other_sysadmin(session, faker):
     other = UserFactory(
-        password=get_password_hash(faker.password()), role=UserRole.SYSADMIN
+        password=pwd_context.hash(faker.password()), role=UserRole.SYSADMIN
     )
 
     session.add(other)
