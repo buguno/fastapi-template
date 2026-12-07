@@ -1,33 +1,36 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query, Request, Response
 
 from app.database import DbSession
-from app.dependencies import CurrentUser, get_current_user
+from app.dependencies import CurrentUser
+from app.rate_limit import limiter
 from app.schemas.filters import FilterPage
 from app.schemas.message import Message
 from app.schemas.user import UserList, UserPublic, UserSchema, UserUpdate
 from app.services import user as user_service
+from app.settings import settings
 
 router = APIRouter(prefix='/users', tags=['users'])
 
 
 @router.post('/', status_code=HTTPStatus.CREATED, response_model=UserPublic)
-async def create_user(data: UserSchema, session: DbSession):
+@limiter.limit(settings.SIGNUP_RATE_LIMIT)
+async def create_user(
+    request: Request, response: Response, data: UserSchema, session: DbSession
+):
     new_user = await user_service.create_user(session, data)
     return new_user
 
 
-@router.get(
-    '/',
-    response_model=UserList,
-    dependencies=[Depends(get_current_user)],
-)
+@router.get('/', response_model=UserList)
 async def read_users(
-    session: DbSession, filters: Annotated[FilterPage, Query()]
+    session: DbSession,
+    current_user: CurrentUser,
+    filters: Annotated[FilterPage, Query()],
 ):
-    users = await user_service.list_users(session, filters)
+    users = await user_service.list_users(session, filters, current_user)
     return {'users': users}
 
 

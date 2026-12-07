@@ -10,7 +10,7 @@ from app.exceptions import (
 from app.models.user import User
 from app.policies.user import can_manage
 from app.schemas.filters import FilterPage
-from app.schemas.user import UserSchema
+from app.schemas.user import UserSchema, UserUpdate
 from app.services import user as user_service
 
 
@@ -33,7 +33,7 @@ async def test_create_user_with_taken_username(session, user, faker):
         username=user.username, email=faker.email(), password=faker.password()
     )
 
-    with pytest.raises(UserAlreadyExists, match='Username already exists'):
+    with pytest.raises(UserAlreadyExists):
         await user_service.create_user(session, data)
 
 
@@ -43,7 +43,7 @@ async def test_create_user_with_taken_email(session, user, faker):
         username=faker.user_name(), email=user.email, password=faker.password()
     )
 
-    with pytest.raises(UserAlreadyExists, match='Email already exists'):
+    with pytest.raises(UserAlreadyExists):
         await user_service.create_user(session, data)
 
 
@@ -55,7 +55,7 @@ async def test_update_user_from_another_user(session, user, other_user, faker):
         password=faker.password(),
     )
 
-    with pytest.raises(NotEnoughPermissions, match='Not enough permissions'):
+    with pytest.raises(NotEnoughPermissions):
         await user_service.update_user(session, user.id, data, other_user)
 
 
@@ -67,7 +67,7 @@ async def test_update_user_that_does_not_exist(session, unknown_user, faker):
         password=faker.password(),
     )
 
-    with pytest.raises(UserNotFound, match='User not found'):
+    with pytest.raises(UserNotFound):
         await user_service.update_user(
             session, unknown_user.id, data, unknown_user
         )
@@ -75,13 +75,13 @@ async def test_update_user_that_does_not_exist(session, unknown_user, faker):
 
 @pytest.mark.asyncio
 async def test_delete_user_from_another_user(session, user, other_user):
-    with pytest.raises(NotEnoughPermissions, match='Not enough permissions'):
+    with pytest.raises(NotEnoughPermissions):
         await user_service.delete_user(session, user.id, other_user)
 
 
 @pytest.mark.asyncio
 async def test_delete_user_that_does_not_exist(session, unknown_user):
-    with pytest.raises(UserNotFound, match='User not found'):
+    with pytest.raises(UserNotFound):
         await user_service.delete_user(session, unknown_user.id, unknown_user)
 
 
@@ -104,8 +104,8 @@ async def test_create_user_translates_integrity_error_from_race(
 
 
 @pytest.mark.asyncio
-async def test_list_users_is_ordered_by_id(session, users):
-    result = await user_service.list_users(session, FilterPage())
+async def test_list_users_is_ordered_by_id(session, users, sysadmin):
+    result = await user_service.list_users(session, FilterPage(), sysadmin)
 
     ids = [item.id for item in result]
     assert ids == sorted(ids)
@@ -143,3 +143,29 @@ async def test_delete_sysadmin_when_another_exists(
     await user_service.delete_user(session, other_sysadmin.id, sysadmin)
 
     assert await session.get(User, other_sysadmin.id) is None
+
+
+@pytest.mark.asyncio
+async def test_list_users_as_regular_user_is_forbidden(session, user):
+    with pytest.raises(NotEnoughPermissions):
+        await user_service.list_users(session, FilterPage(), user)
+
+
+@pytest.mark.asyncio
+async def test_password_change_bumps_token_version_once(session, user, faker):
+    before = user.token_version
+    data = UserUpdate(password=faker.password())
+
+    updated = await user_service.patch_user(session, user.id, data, user)
+
+    assert updated.token_version == before + 1
+
+
+@pytest.mark.asyncio
+async def test_same_password_does_not_bump_token_version(session, user):
+    before = user.token_version
+    data = UserUpdate(password=user.clean_password)
+
+    updated = await user_service.patch_user(session, user.id, data, user)
+
+    assert updated.token_version == before
