@@ -15,3 +15,41 @@ def test_secret_key_with_32_characters_is_accepted(monkeypatch):
     monkeypatch.setenv('SECRET_KEY', 'x' * 32)
 
     assert Settings().SECRET_KEY == 'x' * 32
+
+
+def test_environment_defaults_to_production():
+    assert Settings.model_fields['ENVIRONMENT'].default == 'production'
+
+
+def test_environment_rejects_unknown_value(monkeypatch):
+    monkeypatch.setenv('ENVIRONMENT', 'staging')
+
+    with pytest.raises(ValidationError, match='ENVIRONMENT'):
+        Settings()
+
+
+@pytest.mark.parametrize('algorithm', ['none', 'RS256', 'hs256'])
+def test_algorithm_rejects_unsupported_value(monkeypatch, algorithm):
+    monkeypatch.setenv('ALGORITHM', algorithm)
+
+    with pytest.raises(ValidationError, match='ALGORITHM'):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    'variable', ['RATE_LIMIT_DEFAULT', 'LOGIN_RATE_LIMIT', 'SIGNUP_RATE_LIMIT']
+)
+@pytest.mark.parametrize('value', ['fast', '10', '10/fortnight', ''])
+def test_rate_limit_variables_reject_invalid_value(
+    monkeypatch, variable, value
+):
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(ValidationError, match=variable):
+        Settings()
+
+
+def test_login_rate_limit_accepts_valid_value(monkeypatch):
+    monkeypatch.setenv('LOGIN_RATE_LIMIT', '3/second')
+
+    assert Settings().LOGIN_RATE_LIMIT == '3/second'
