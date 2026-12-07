@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import DbSession
 from app.enums import TokenType
-from app.exceptions import InvalidCredentials
+from app.exceptions import InvalidToken
 from app.models.user import User
 from app.security import oauth2_scheme
 from app.settings import settings
@@ -25,15 +25,15 @@ async def _user_from_token(
         token_version = int(payload['ver'])
 
     except InvalidTokenError, KeyError, TypeError, ValueError:
-        raise InvalidCredentials('Could not validate credentials')
+        raise InvalidToken()
 
     if token_type != expected_type:
-        raise InvalidCredentials('Could not validate credentials')
+        raise InvalidToken()
 
     user = await session.scalar(select(User).where(User.id == user_id))
 
     if not user or user.token_version != token_version:
-        raise InvalidCredentials('Could not validate credentials')
+        raise InvalidToken()
 
     return user
 

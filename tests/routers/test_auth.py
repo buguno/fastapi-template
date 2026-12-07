@@ -1,9 +1,12 @@
 from http import HTTPStatus
 
+import pytest
 from freezegun import freeze_time
 
-from app.security import DUMMY_PASSWORD_HASH
+from app.models.user import User
+from app.security import DUMMY_PASSWORD_HASH, pwd_context
 from app.services import auth
+from app.settings import settings
 
 
 def test_get_token(client, user):
@@ -139,7 +142,11 @@ def test_patch_without_password_keeps_tokens_valid(client, user, token, faker):
         json={'username': faker.user_name()},
     )
 
-    response = client.get('/users/', headers=headers)
+    response = client.patch(
+        f'/users/{user.id}',
+        headers=headers,
+        json={'username': faker.user_name()},
+    )
 
     assert response.status_code == HTTPStatus.OK
 
@@ -175,3 +182,84 @@ def test_login_verifies_a_hash_even_for_unknown_email(
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
     assert verified == [DUMMY_PASSWORD_HASH]
+
+
+def attempt_login(client, identifier, password='wrong-pass'):
+    return client.post(
+        '/auth/token', data={'username': identifier, 'password': password}
+    )
+
+
+def allowed_attempts():
+    return int(settings.LOGIN_RATE_LIMIT.split('/')[0])
+
+
+def test_login_is_blocked_after_too_many_attempts(client, user):
+    for _ in range(allowed_attempts()):
+        attempt_login(client, user.email)
+
+    response = attempt_login(client, user.email, user.clean_password)
+
+    assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert response.json() == {'detail': 'Too many requests, try again later'}
+    assert int(response.headers['Retry-After']) >= 1
+
+
+def test_attempts_below_the_limit_are_allowed(client, user):
+    for _ in range(allowed_attempts() - 1):
+        attempt_login(client, user.email)
+
+    response = attempt_login(client, user.email, user.clean_password)
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_get_token_with_username(client, user):
+    response = attempt_login(client, user.username, user.clean_password)
+
+    assert response.status_code == HTTPStatus.OK
+    assert 'access_token' in response.json()
+
+
+def test_get_token_with_username_in_different_case(client, user):
+    response = attempt_login(
+        client, user.username.upper(), user.clean_password
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_get_token_with_unknown_username(client, user):
+    response = attempt_login(client, 'nobody-here', user.clean_password)
+
+    assert response.status_code == HTTPStatus.UNAUTHORIZED
+    assert response.json() == {'detail': 'Incorrect email or password'}
+
+
+@pytest.mark.asyncio
+async def test_username_that_looks_like_an_email_cannot_shadow_it(
+    client, user, session, faker
+):
+    # An `@` always selects the email column, so a username equal to
+    # someone else's email never captures that person's login.
+    session.add(
+        User(
+            username=user.email,
+            email=faker.email(),
+            password=pwd_context.hash('attacker-password'),
+        )
+    )
+    await session.commit()
+
+    response = attempt_login(client, user.email, user.clean_password)
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_rate_limit_counts_per_client_not_per_email(client, user):
+    for index in range(allowed_attempts()):
+        attempt_login(client, f'nobody{index}@x.com')
+
+    response = attempt_login(client, user.email, user.clean_password)
+
+    assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS

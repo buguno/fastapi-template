@@ -2,8 +2,9 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import engine
@@ -12,9 +13,11 @@ from app.exceptions import (
     DomainError,
     InvalidCredentials,
     NotEnoughPermissions,
+    TooManyRequests,
     UserAlreadyExists,
     UserNotFound,
 )
+from app.rate_limit import enforce_general_limit, limiter, retry_after_from
 from app.routers import auth, health, users
 from app.seed import seed_sysadmin
 from app.settings import settings
@@ -34,12 +37,15 @@ app = FastAPI(
     redoc_url=None if settings.is_production else '/redoc',
 )
 
+app.state.limiter = limiter
+
 STATUS_BY_ERROR = {
     UserAlreadyExists: HTTPStatus.CONFLICT,
     CannotDeleteLastSysadmin: HTTPStatus.CONFLICT,
     UserNotFound: HTTPStatus.NOT_FOUND,
     NotEnoughPermissions: HTTPStatus.FORBIDDEN,
     InvalidCredentials: HTTPStatus.UNAUTHORIZED,
+    TooManyRequests: HTTPStatus.TOO_MANY_REQUESTS,
 }
 
 
@@ -60,11 +66,28 @@ async def domain_error_handler(request: Request, exc: DomainError):
     if status == HTTPStatus.UNAUTHORIZED:
         headers = {'WWW-Authenticate': 'Bearer'}
 
+    if isinstance(exc, TooManyRequests):
+        headers = {'Retry-After': str(exc.retry_after)}
+
     return JSONResponse(
         status_code=status, content={'detail': str(exc)}, headers=headers
     )
 
 
-app.include_router(users.router)
-app.include_router(auth.router)
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    # Raised by `@limiter.limit` (login, signup). Same body as the general
+    # limit and every other error.
+    item, keys = request.state.view_rate_limit
+    reset_time, _ = limiter.limiter.get_window_stats(item, *keys)
+
+    return await domain_error_handler(
+        request, TooManyRequests(retry_after=retry_after_from(reset_time))
+    )
+
+
+general_limit = [Depends(enforce_general_limit)]
+
+app.include_router(users.router, dependencies=general_limit)
+app.include_router(auth.router, dependencies=general_limit)
 app.include_router(health.router)

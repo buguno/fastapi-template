@@ -2,7 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import TokenType
-from app.exceptions import InvalidCredentials
+from app.exceptions import IncorrectLogin
 from app.models.user import User
 from app.schemas.token import TokenPair
 from app.security import (
@@ -26,17 +26,18 @@ def issue_tokens(user: User) -> TokenPair:
 
 
 async def authenticate(
-    session: AsyncSession, email: str, password: str
+    session: AsyncSession, identifier: str, password: str
 ) -> TokenPair:
-    user = await session.scalar(
-        select(User).where(User.email == email.lower())
-    )
+    identifier = identifier.strip().lower()
+
+    column = User.email if '@' in identifier else User.username
+    user = await session.scalar(select(User).where(column == identifier))
 
     stored_hash = user.password if user else DUMMY_PASSWORD_HASH
     password_ok = await verify_password_async(password, stored_hash)
 
     if not user or not password_ok:
-        raise InvalidCredentials('Incorrect email or password')
+        raise IncorrectLogin()
 
     return issue_tokens(user)
 

@@ -1,12 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.database import DbSession
 from app.dependencies import RefreshUser
+from app.rate_limit import limiter
 from app.schemas.token import Token
 from app.services import auth as auth_service
+from app.settings import settings
 
 router = APIRouter(prefix='/auth', tags=['auth'])
 
@@ -14,7 +16,13 @@ OAuth2Form = Annotated[OAuth2PasswordRequestForm, Depends()]
 
 
 @router.post('/token', response_model=Token)
-async def login_for_access_token(form_data: OAuth2Form, session: DbSession):
+@limiter.limit(settings.LOGIN_RATE_LIMIT)
+async def login_for_access_token(
+    request: Request,
+    response: Response,
+    form_data: OAuth2Form,
+    session: DbSession,
+):
     tokens = await auth_service.authenticate(
         session, form_data.username, form_data.password
     )
