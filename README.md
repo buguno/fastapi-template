@@ -130,12 +130,16 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 
 | Variable | Required | Example | Purpose |
 | --- | --- | --- | --- |
-| `ENVIRONMENT` | No (defaults to `development`) | `production` | When set to `production`, `/docs` and `/redoc` are disabled |
+| `ENVIRONMENT` | No (defaults to `production`) | `production` | `development` or `production`. Anything else stops the app at startup. Docs (`/docs`, `/redoc`) are exposed **only** with `development`, so a missing variable fails closed |
 | `DATABASE_URL` | **Yes** | `postgresql+psycopg://user:pass@localhost:5432/app_db` | Async SQLAlchemy connection URL |
 | `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs. At least 32 characters, or the app refuses to start |
-| `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm |
+| `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm: `HS256`, `HS384` or `HS512` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | No | `7` | Refresh token lifetime |
+| `RATE_LIMIT_DEFAULT` | No | `100/minute` | General limit per client address, applied to every route except `/health` |
+| `SIGNUP_RATE_LIMIT` | No | `5/minute` | Stricter limit for `POST /users`, which runs Argon2 and is public |
+| `LOGIN_RATE_LIMIT` | No | `10/minute` | Login attempts allowed per client address, in [`limits`](https://limits.readthedocs.io) notation (`5/minute`, `100/hour`). A malformed value stops the app at startup |
+| `RATE_LIMIT_STORAGE_URI` | No | `memory://` | Where the counters live. Use `redis://host:6379` to share them across workers |
 | `SYSADMIN_USERNAME` | **Yes** | `sysadmin` | Username of the seeded sysadmin |
 | `SYSADMIN_EMAIL` | **Yes** | `sysadmin@email.com` | Email of the seeded sysadmin, used to log in |
 | `SYSADMIN_PASSWORD` | **Yes** | a strong password | Password of the seeded sysadmin |
@@ -214,7 +218,7 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 .
 ├── .github/
 │   ├── dependabot.yml          # Weekly pip dependency updates
-│   └── workflows/ci.yaml       # CI on pull requests: lint + tests
+│   └── workflows/ci.yaml       # CI on pull requests: migrations check + lint + tests
 ├── app/
 │   ├── main.py                 # App factory, router wiring, exception handler
 │   ├── settings.py             # Pydantic settings loaded from .env
@@ -222,6 +226,7 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── security.py             # Password hashing and JWT creation (pure helpers)
 │   ├── dependencies.py         # get_current_user, CurrentUser alias
 │   ├── exceptions.py           # Domain exceptions (HTTP-agnostic)
+│   ├── rate_limit.py           # slowapi limiter, general limit dependency
 │   ├── seed.py                 # Idempotent sysadmin seed, run on startup
 │   ├── mail.py                 # Async SMTP sender (aiosmtplib + Jinja2)
 │   ├── policies/
@@ -328,7 +333,21 @@ Services receive an `AsyncSession` plus plain data, return models, and raise dom
 
 ### Domain exceptions and the global handler
 
-`app/exceptions.py` defines `DomainError` and its subclasses. `app/main.py` maps each one to a status code in a single place:
+`app/exceptions.py` defines `DomainError` and its subclasses. Each subclass owns its default `message`, so a `raise` carries no text:
+
+```python
+class UserNotFound(DomainError):
+    message = 'User not found'
+
+
+raise UserNotFound()  # str(exc) == 'User not found'
+```
+
+This keeps every user-facing error text in one file. Pass an argument (`UserNotFound('custom')`) only when one site really needs a different text.
+
+`InvalidCredentials` is the base of every authentication failure and is mapped to `401`. Its two subclasses carry the two texts: `IncorrectLogin` (`Incorrect email or password`) and `InvalidToken` (`Could not validate credentials`).
+
+`app/main.py` maps each class to a status code in a single place. The handler walks the exception's MRO, so a subclass inherits the status of its closest mapped parent:
 
 ```python
 STATUS_BY_ERROR = {
@@ -340,14 +359,16 @@ STATUS_BY_ERROR = {
 
 
 @app.exception_handler(DomainError)
-def domain_error_handler(request: Request, exc: DomainError):
-    status = STATUS_BY_ERROR.get(type(exc), HTTPStatus.BAD_REQUEST)
+async def domain_error_handler(request: Request, exc: DomainError):
+    status = status_for(exc)
     return JSONResponse(status_code=status, content={'detail': str(exc)})
 ```
 
 This is what keeps routers free of `try/except`. Unmapped `DomainError` subclasses fall back to `400`.
 
 The response shape (`{'detail': ...}`) intentionally matches FastAPI's own `HTTPException`, so clients see one consistent error format.
+
+HTTP-level tests assert the literal text (`{'detail': 'Incorrect email or password'}`), not `Exception.message`, because the text is part of the public contract and a change must be noticed. Service tests only assert the exception type.
 
 ### Annotated dependency aliases
 
@@ -373,7 +394,7 @@ One consequence: `Annotated` parameters have no default value, so they must come
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | Liveness plus database ping; `503` if the database is unreachable |
 | `POST` | `/users/` | — | Create a user |
-| `GET` | `/users/` | Bearer | List users (paginated, ordered by id) |
+| `GET` | `/users/` | Bearer (SYSADMIN) | List users (paginated, ordered by id). Regular users get `403`, because the list exposes every email |
 | `PUT` | `/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user) |
 | `PATCH` | `/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user) |
 | `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user; the last SYSADMIN cannot be deleted, `409`) |
@@ -382,7 +403,7 @@ One consequence: `Annotated` parameters have no default value, so they must come
 
 ### Authentication flow
 
-1. `POST /auth/token` with form fields `username` (the user's **email**, case-insensitive) and `password`, following the OAuth2 password flow. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
+1. `POST /auth/token` with form fields `username` (the user's **email or username**, case-insensitive) and `password`, following the OAuth2 password flow. A value containing `@` is looked up as an email, anything else as a username, so a username can never shadow someone else's email. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
 2. The response is `{"access_token": "...", "token_type": "bearer"}`.
 3. Send `Authorization: Bearer <token>` on protected routes.
 4. When the access token expires, call `POST /auth/refresh` sending the **refresh token** as the Bearer token. It returns a new pair.
@@ -413,6 +434,26 @@ Claims are fixed in `create_token` (`app/security.py`): `sub` (user id), `type`,
 `ver` is the user's `token_version`. It is incremented whenever the password changes (by the user or by a sysadmin), so every token issued before that stops working, including refresh tokens. The user must log in again after changing the password.
 
 `/auth/refresh` returns a **new pair**, so a client that keeps refreshing stays logged in. There is no cap on total session length and no server-side list of used refresh tokens, so a stolen refresh token works until it expires or the password changes. Add a claim with the original login time if you need an absolute limit, or a `jti` store if you need single-use refresh tokens.
+
+### Rate limiting
+
+Limits are per client address, in [`limits`](https://limits.readthedocs.io) notation, and come in two layers:
+
+| Scope | Variable | Default | Mechanism |
+| --- | --- | --- | --- |
+| Every route except `/health` | `RATE_LIMIT_DEFAULT` | `100/minute` | `enforce_general_limit` dependency on the `users` and `auth` routers |
+| `POST /auth/token` | `LOGIN_RATE_LIMIT` | `10/minute` | `@limiter.limit` (slowapi) |
+| `POST /users` | `SIGNUP_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), because signup hashes a password with Argon2 |
+
+Every attempt counts, successful or not. Past a limit the API answers `429` with `{"detail": "Too many requests, try again later"}` and a `Retry-After` header. A request to login or signup counts against both its own limit and the general one. All three values are validated at startup, so a typo fails fast instead of with a `500`.
+
+`/health` is not limited: its router is simply not given the general dependency, so probes never get a `429`.
+
+**Why the general limit is a dependency and not slowapi's `default_limits`.** `default_limits` is enforced by `SlowAPIMiddleware`, which finds the route through `route.endpoint`. On current FastAPI versions, routers added with `include_router` are wrapped in a structure the middleware cannot see, so it finds no handler and silently limits nothing. The tests would catch a regression (`tests/test_rate_limit.py`). The endpoints decorated with `@limiter.limit` keep `request` and `response` in their signature on purpose: slowapi reads the first to find the client and writes the rate-limit headers into the second.
+
+- **Counters are per process by default** (`memory://`). With several workers each one counts on its own, and a restart clears everything. Set `RATE_LIMIT_STORAGE_URI=redis://...` for a shared count. Redis adds a network call to every request.
+- **Behind a reverse proxy**, `request.client.host` is the proxy address, so every user shares one counter. Run Uvicorn with `--proxy-headers` and a trusted forwarded-for list, or limit in the proxy.
+- The limit is per address, not per account, so one address spraying many emails is stopped too. Clients behind one NAT share a counter.
 
 ### Pagination
 
@@ -445,6 +486,8 @@ The `le=100` ceiling is deliberate: without it, `?limit=999999` would drag the w
 | `422` | Request body or query parameters failed validation |
 
 Authentication failures all return the same message (`Incorrect email or password` on login, `Could not validate credentials` on token checks) regardless of cause. This is intentional — distinguishing "unknown email" from "wrong password" enables user enumeration. Tests assert this, so any attempt to make the messages more specific will fail the suite.
+
+The same rule applies to duplicates: signup and update both answer `409` with `Username or email already exists`, without saying which field collided. This hides which usernames and emails are registered; it does not stop enumeration completely, since a signup that works still tells the caller the pair was free. Closing that needs an email-confirmation flow.
 
 ---
 
@@ -746,7 +789,7 @@ poetry install
 
 ## Continuous integration
 
-`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `poetry test`. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
+`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test`. A Postgres 16 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
 
 The plugin injection step is required. Without `pipx inject poetry "poethepoet[poetry_plugin]"`, the runner fails with `The requested command test does not exist` — `poethepoet` is a Poetry plugin, not a project dependency.
 
