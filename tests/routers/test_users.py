@@ -32,33 +32,48 @@ def test_read_users_without_credentials(client):
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
-def test_read_users_with_users(client, user, token):
-    user_schema = UserPublic.model_validate(user).model_dump()
+def test_read_users_as_regular_user_is_forbidden(client, token):
     response = client.get(
         '/users/', headers={'Authorization': f'Bearer {token}'}
     )
-    assert response.json() == {'users': [user_schema]}
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json() == {'detail': 'Not enough permissions'}
 
 
-def test_read_users_with_pagination(client, users, token):
+def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
     response = client.get(
-        '/users/?offset=1&limit=2',
-        headers={'Authorization': f'Bearer {token}'},
+        '/users/', headers={'Authorization': f'Bearer {sysadmin_token}'}
     )
 
     assert response.status_code == HTTPStatus.OK
-    assert [item['id'] for item in response.json()['users']] == sorted(
-        item['id'] for item in response.json()['users']
+    assert response.json() == {
+        'users': [
+            UserPublic.model_validate(item).model_dump()
+            for item in (sysadmin, user)
+        ]
+    }
+
+
+def test_read_users_with_pagination(client, sysadmin_token, users):
+    response = client.get(
+        '/users/?offset=1&limit=2',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
-    assert len(response.json()['users']) == 2  # noqa: PLR2004
+
+    assert response.status_code == HTTPStatus.OK
+    ids = [item['id'] for item in response.json()['users']]
+    assert ids == sorted(ids)
+    assert len(ids) == 2  # noqa: PLR2004
 
 
 @pytest.mark.parametrize(
     'query', ['offset=-1', 'limit=0', 'limit=101', 'limit=abc']
 )
-def test_read_users_with_invalid_pagination(client, token, query):
+def test_read_users_with_invalid_pagination(client, sysadmin_token, query):
     response = client.get(
-        f'/users/?{query}', headers={'Authorization': f'Bearer {token}'}
+        f'/users/?{query}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
@@ -112,7 +127,7 @@ def test_update_integrity_error(client, user, token, faker):
 
     assert response_update.status_code == HTTPStatus.CONFLICT
     assert response_update.json() == {
-        'detail': 'Username or Email already exists'
+        'detail': 'Username or email already exists'
     }
 
 
@@ -317,3 +332,20 @@ def test_create_user_with_username_differing_only_by_case_conflicts(
     )
 
     assert response.status_code == HTTPStatus.CONFLICT
+
+
+@pytest.mark.parametrize('field', ['username', 'email'])
+def test_duplicate_message_does_not_reveal_which_field_collided(
+    client, user, faker, field
+):
+    payload = {
+        'username': faker.user_name(),
+        'email': faker.email(),
+        'password': faker.password(),
+    }
+    payload[field] = getattr(user, field)
+
+    response = client.post('/users', json=payload)
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.json() == {'detail': 'Username or email already exists'}

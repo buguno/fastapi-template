@@ -1,13 +1,17 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions import UserAlreadyExists, UserNotFound
 from app.models.user import User
-from app.policies.user import ensure_can_delete, ensure_can_manage
+from app.policies.user import (
+    ensure_can_delete,
+    ensure_can_list,
+    ensure_can_manage,
+)
 from app.schemas.filters import FilterPage
 from app.schemas.user import UserSchema, UserUpdate
-from app.security import get_password_hash_async
+from app.security import get_password_hash_async, verify_password_async
 
 
 async def _apply_changes(
@@ -21,12 +25,18 @@ async def _apply_changes(
     db_user = await session.scalar(select(User).where(User.id == user_id))
 
     if not db_user:
-        raise UserNotFound('User not found')
+        raise UserNotFound()
 
-    if 'password' in changes:
-        db_user.token_version += 1
-        changes['password'] = await get_password_hash_async(
-            changes['password']
+    new_password = changes.pop('password', None)
+
+    if new_password is not None and not await verify_password_async(
+        new_password, db_user.password
+    ):
+        changes['password'] = await get_password_hash_async(new_password)
+        await session.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(token_version=User.token_version + 1)
         )
 
     try:
@@ -38,7 +48,7 @@ async def _apply_changes(
 
     except IntegrityError:
         await session.rollback()
-        raise UserAlreadyExists('Username or Email already exists')
+        raise UserAlreadyExists()
 
     return db_user
 
@@ -51,9 +61,7 @@ async def create_user(session: AsyncSession, data: UserSchema) -> User:
     )
 
     if db_user:
-        if db_user.username == data.username:
-            raise UserAlreadyExists('Username already exists')
-        raise UserAlreadyExists('Email already exists')
+        raise UserAlreadyExists()
 
     db_user = User(
         username=data.username,
@@ -67,14 +75,18 @@ async def create_user(session: AsyncSession, data: UserSchema) -> User:
 
     except IntegrityError:
         await session.rollback()
-        raise UserAlreadyExists('Username or Email already exists')
+        raise UserAlreadyExists()
 
     await session.refresh(db_user)
 
     return db_user
 
 
-async def list_users(session: AsyncSession, filters: FilterPage) -> list[User]:
+async def list_users(
+    session: AsyncSession, filters: FilterPage, current_user: User
+) -> list[User]:
+    ensure_can_list(current_user)
+
     query = await session.scalars(
         select(User)
         .order_by(User.id)
@@ -114,7 +126,7 @@ async def delete_user(
     db_user = await session.scalar(select(User).where(User.id == user_id))
 
     if not db_user:
-        raise UserNotFound('User not found')
+        raise UserNotFound()
 
     await ensure_can_delete(session, current_user, db_user)
     await session.delete(db_user)

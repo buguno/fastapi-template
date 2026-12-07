@@ -13,7 +13,13 @@ def can_manage(current_user: User, user_id: int) -> bool:
 
 def ensure_can_manage(current_user: User, user_id: int) -> None:
     if not can_manage(current_user, user_id):
-        raise NotEnoughPermissions('Not enough permissions')
+        raise NotEnoughPermissions()
+
+
+def ensure_can_list(current_user: User) -> None:
+    """Listing exposes every email, so only a sysadmin may do it."""
+    if current_user.role != UserRole.SYSADMIN:
+        raise NotEnoughPermissions()
 
 
 async def ensure_can_delete(
@@ -32,4 +38,4 @@ async def ensure_can_delete(
     )
 
     if len(sysadmin_ids.all()) <= 1:
-        raise CannotDeleteLastSysadmin('Cannot delete the last sysadmin')
+        raise CannotDeleteLastSysadmin()

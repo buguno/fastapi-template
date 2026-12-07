@@ -14,6 +14,7 @@ from app.database import get_session
 from app.enums import UserRole
 from app.main import app
 from app.models import User, table_registry
+from app.rate_limit import limiter
 from app.security import pwd_context
 
 UserFactory = make_factory(
@@ -22,6 +23,11 @@ UserFactory = make_factory(
     email=LazyAttribute(lambda obj: f'{obj.username}@test.com'),
     password=LazyAttribute(lambda obj: f'{obj.username}!secret'),
 )
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    limiter.reset()
 
 
 @pytest.fixture(scope='session')
