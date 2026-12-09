@@ -1,3 +1,4 @@
+import asyncio
 from http import HTTPStatus
 
 from fastapi import APIRouter
@@ -7,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import DbSession
 from app.schemas.message import Health
+from app.settings import settings
 
 router = APIRouter(tags=['health'])
 
@@ -18,9 +20,10 @@ router = APIRouter(tags=['health'])
 )
 async def health(session: DbSession):
     try:
-        await session.execute(text('SELECT 1'))
+        async with asyncio.timeout(settings.HEALTH_CHECK_TIMEOUT_SECONDS):
+            await session.execute(text('SELECT 1'))
 
-    except SQLAlchemyError:
+    except SQLAlchemyError, TimeoutError:
         return JSONResponse(
             status_code=HTTPStatus.SERVICE_UNAVAILABLE,
             content={'status': 'unavailable'},
