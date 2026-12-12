@@ -12,6 +12,7 @@ from starlette.routing import Route
 from app.main import add_cors
 from app.observability import (
     RequestContextMiddleware,
+    RequestIdFilter,
     SecurityHeadersMiddleware,
     audit,
     configure_logging,
@@ -350,3 +351,15 @@ def test_audit_accepts_an_explicit_level(logs):
     audit('thing.happened', level=logging.ERROR, user_id=1)
 
     assert level_of(logs.records, 'app.audit', 'thing.happened') == 'ERROR'
+
+
+def test_request_id_filter_stamps_the_current_id_on_the_record():
+    record = logging.LogRecord('app', logging.INFO, 'f', 1, 'msg', None, None)
+    token = request_id_var.set('trace-1234.ab')
+
+    try:
+        assert RequestIdFilter().filter(record)
+    finally:
+        request_id_var.reset(token)
+
+    assert record.__dict__['request_id'] == 'trace-1234.ab'
