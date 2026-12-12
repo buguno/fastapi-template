@@ -1,3 +1,4 @@
+import secrets
 from http import HTTPStatus
 
 import pytest
@@ -187,7 +188,9 @@ def test_login_verifies_a_hash_even_for_unknown_email(
     assert verified == [DUMMY_PASSWORD_HASH]
 
 
-def attempt_login(client, identifier, password='wrong-pass'):
+def attempt_login(client, identifier, password=None):
+    password = password or secrets.token_urlsafe(12)
+
     return client.post(
         '/v1/auth/token', data={'username': identifier, 'password': password}
     )
