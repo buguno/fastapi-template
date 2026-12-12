@@ -1,3 +1,4 @@
+import logging
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
@@ -28,6 +29,19 @@ UserFactory = make_factory(
 @pytest.fixture(autouse=True)
 def reset_rate_limiter():
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def mute_app_stream_handlers():
+    handlers = logging.getLogger('app').handlers
+
+    for handler in handlers:
+        handler.setLevel(logging.CRITICAL)
+
+    yield
+
+    for handler in handlers:
+        handler.setLevel(logging.NOTSET)
 
 
 @pytest.fixture(scope='session')
