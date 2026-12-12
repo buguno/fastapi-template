@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
@@ -72,7 +72,7 @@ async def session(engine):
 
 
 @contextmanager
-def _mock_db_time(*, model, time=datetime(2024, 1, 1)):
+def _mock_db_time(*, model, time=datetime(2024, 1, 1, tzinfo=UTC)):
 
     def fake_time_hook(mapper, connection, target):
         if hasattr(target, 'created_at'):
@@ -139,7 +139,7 @@ async def users(session):
 @pytest.fixture
 def token(client, user):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': user.clean_password},
     )
     return response.json()['access_token']
@@ -164,7 +164,7 @@ async def sysadmin(session, faker):
 @pytest.fixture
 def sysadmin_token(client, sysadmin):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': sysadmin.email, 'password': sysadmin.clean_password},
     )
     return response.json()['access_token']
