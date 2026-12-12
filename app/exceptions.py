@@ -11,6 +11,14 @@ class DomainError(Exception):
         super().__init__(message or self.message)
 
 
+class TooManyRequests(DomainError):
+    message = 'Too many requests, try again later'
+
+    def __init__(self, retry_after: int, message: str | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class UserAlreadyExists(DomainError):
     message = 'Username or email already exists'
 
@@ -39,9 +47,9 @@ class InvalidToken(InvalidCredentials):
     message = 'Could not validate credentials'
 
 
-class TooManyRequests(DomainError):
-    message = 'Too many requests, try again later'
+class IncorrectPassword(DomainError):
+    message = 'Current password is missing or incorrect'
 
-    def __init__(self, retry_after: int, message: str | None = None):
-        super().__init__(message)
-        self.retry_after = retry_after
+
+class CannotDemoteLastSysadmin(DomainError):
+    message = 'Cannot demote the last sysadmin'
