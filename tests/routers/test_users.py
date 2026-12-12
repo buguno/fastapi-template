@@ -148,13 +148,13 @@ def test_delete_user(client, user, token):
     assert response.json() == {'message': 'User deleted'}
 
 
-def test_create_user_duplicated_returns_conflict(client, user):
+def test_create_user_duplicated_returns_conflict(client, user, faker):
     response = client.post(
         '/v1/users',
         json={
             'username': user.username,
             'email': user.email,
-            'password': 'whatever',
+            'password': faker.password(),
         },
     )
 
