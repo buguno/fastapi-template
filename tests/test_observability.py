@@ -90,10 +90,12 @@ def test_audit_writes_one_structured_line(logs):
     assert record.getMessage() == 'thing.happened user_id=7 actor_id=1'
 
 
-def test_login_attempts_are_audited_without_the_identifier(client, user, logs):
+def test_login_attempts_are_audited_without_the_identifier(
+    client, user, logs, faker
+):
     client.post(
         '/v1/auth/token',
-        data={'username': user.email, 'password': 'wrong-pass'},
+        data={'username': user.email, 'password': faker.password()},
     )
     client.post(
         '/v1/auth/token',
@@ -288,10 +290,12 @@ def level_of(records, name, text):
     )
 
 
-def test_failed_login_is_a_warning_and_success_is_info(client, user, logs):
+def test_failed_login_is_a_warning_and_success_is_info(
+    client, user, logs, faker
+):
     client.post(
         '/v1/auth/token',
-        data={'username': user.email, 'password': 'wrong-pass'},
+        data={'username': user.email, 'password': faker.password()},
     )
     client.post(
         '/v1/auth/token',
@@ -303,12 +307,15 @@ def test_failed_login_is_a_warning_and_success_is_info(client, user, logs):
 
 
 def test_wrong_current_password_is_audited_as_a_warning(
-    client, user, token, logs
+    client, user, token, logs, faker
 ):
     client.patch(
         f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
-        json={'password': 'new-password-1', 'current_password': 'wrong-one'},
+        json={
+            'password': faker.password(),
+            'current_password': faker.password(),
+        },
     )
 
     assert (
