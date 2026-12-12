@@ -10,7 +10,7 @@ from app.enums import TokenType
 from app.settings import settings
 
 pwd_context = PasswordHash.recommended()
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl='auth/token')
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl='v1/auth/token')
 
 
 def _get_password_hash(password: str):
@@ -55,6 +55,4 @@ def create_token(
     return encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-# Verified against when the account does not exist, so a login attempt takes
-# as long for an unknown email as for a wrong password.
 DUMMY_PASSWORD_HASH = _get_password_hash('dummy-password')
