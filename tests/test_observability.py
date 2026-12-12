@@ -60,14 +60,20 @@ def test_an_unsafe_incoming_request_id_is_replaced(client, forged):
     assert response.headers['X-Request-ID'] != forged
 
 
-def test_access_log_has_method_path_and_status_only(client, logs):
-    client.get('/health?secret=token-value', headers={'Authorization': 'x'})
+def test_access_log_has_method_path_and_status_only(client, logs, faker):
+    query_value = faker.password(special_chars=False)
+    header_value = faker.password(special_chars=False)
+
+    client.get(
+        f'/health?secret={query_value}',
+        headers={'Authorization': header_value},
+    )
 
     line = next(r for r in logs.records if r.name == 'app.access')
     message = line.getMessage()
     assert 'GET /health 200' in message
-    assert 'token-value' not in message
-    assert 'Authorization' not in message
+    assert query_value not in message
+    assert header_value not in message
 
 
 def test_request_id_is_attached_to_log_records(client, logs):
@@ -242,10 +248,10 @@ def test_cors_origins_must_be_http_origins(monkeypatch):
         Settings()
 
 
-def test_wildcard_cors_is_refused_in_production(monkeypatch):
+def test_wildcard_cors_is_refused_in_production(monkeypatch, faker):
     monkeypatch.setenv('ENVIRONMENT', 'production')
-    monkeypatch.setenv('SECRET_KEY', 'a-real-secret-key-with-enough-length-1')
-    monkeypatch.setenv('SYSADMIN_PASSWORD', 'a-real-sysadmin-password')
+    monkeypatch.setenv('SECRET_KEY', faker.password(length=40))
+    monkeypatch.setenv('SYSADMIN_PASSWORD', faker.password())
     monkeypatch.setenv('CORS_ORIGINS', '["*"]')
 
     with pytest.raises(ValidationError, match='explicit origins'):
