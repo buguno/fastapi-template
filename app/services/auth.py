@@ -1,9 +1,12 @@
+import logging
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import TokenType
 from app.exceptions import IncorrectLogin
 from app.models.user import User
+from app.observability import audit
 from app.schemas.token import TokenPair
 from app.security import (
     DUMMY_PASSWORD_HASH,
@@ -37,10 +40,15 @@ async def authenticate(
     password_ok = await verify_password_async(password, stored_hash)
 
     if not user or not password_ok:
+        audit('login.failed', level=logging.WARNING)
         raise IncorrectLogin()
+
+    audit('login.succeeded', user_id=user.id)
 
     return issue_tokens(user)
 
 
 def refresh(user: User) -> TokenPair:
+    audit('token.refreshed', user_id=user.id)
+
     return issue_tokens(user)
