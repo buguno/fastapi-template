@@ -7,7 +7,7 @@ from app.settings import settings
 
 
 @pytest.mark.asyncio
-async def test_send_email_renders_template_and_sends(monkeypatch):
+async def test_send_email_renders_template_and_sends(monkeypatch, faker):
     sent = {}
 
     async def fake_send(message, **kwargs):
@@ -23,7 +23,7 @@ async def test_send_email_renders_template_and_sends(monkeypatch):
         context={
             'full_name': 'Fulano <b>',
             'username': 'fulano',
-            'password': 'secret',
+            'password': faker.password(),
         },
     )
 
