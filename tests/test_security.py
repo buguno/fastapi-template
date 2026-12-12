@@ -52,7 +52,7 @@ def test_refresh_token_lives_longer_than_access_token():
 
 def test_jwt_invalid_token(client):
     response = client.delete(
-        '/users/1', headers={'Authorization': 'Bearer token-invalido'}
+        '/v1/users/1', headers={'Authorization': 'Bearer token-invalido'}
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -63,7 +63,7 @@ def test_jwt_token_without_subject(client):
     token = forge(type='access', ver=0)
 
     response = client.delete(
-        '/users/1', headers={'Authorization': f'Bearer {token}'}
+        '/v1/users/1', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -74,7 +74,7 @@ def test_jwt_token_with_unknown_subject(client):
     token = create_token(999999, 0, TokenType.ACCESS)
 
     response = client.delete(
-        '/users/1', headers={'Authorization': f'Bearer {token}'}
+        '/v1/users/1', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -84,7 +84,7 @@ def test_jwt_token_with_unknown_subject(client):
 def test_token_expired_after_time(client, user, faker):
     with freeze_time('2023-07-14 12:00:00'):
         response = client.post(
-            '/auth/token',
+            '/v1/auth/token',
             data={'username': user.email, 'password': user.clean_password},
         )
         assert response.status_code == HTTPStatus.OK
@@ -92,7 +92,7 @@ def test_token_expired_after_time(client, user, faker):
 
     with freeze_time('2023-07-14 12:31:00'):
         response = client.put(
-            f'/users/{user.id}',
+            f'/v1/users/{user.id}',
             headers={'Authorization': f'Bearer {token}'},
             json={
                 'username': faker.user_name(),
@@ -109,7 +109,7 @@ def test_jwt_token_with_non_numeric_subject(client, faker):
     token = forge(sub=faker.email(), type='access', ver=0)
 
     response = client.delete(
-        '/users/1', headers={'Authorization': f'Bearer {token}'}
+        '/v1/users/1', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -117,7 +117,7 @@ def test_jwt_token_with_non_numeric_subject(client, faker):
 
 def test_invalid_credentials_sends_www_authenticate_header(client):
     response = client.delete(
-        '/users/1', headers={'Authorization': 'Bearer token-invalido'}
+        '/v1/users/1', headers={'Authorization': 'Bearer token-invalido'}
     )
 
     assert response.headers['WWW-Authenticate'] == 'Bearer'
@@ -125,7 +125,7 @@ def test_invalid_credentials_sends_www_authenticate_header(client):
 
 def test_token_subject_is_user_id(client, user):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': user.clean_password},
     )
     decoded = decode(
@@ -159,7 +159,7 @@ def test_token_missing_claim_is_rejected(client, user, missing):
     del claims[missing]
 
     response = client.delete(
-        f'/users/{user.id}', headers=bearer(forge(**claims))
+        f'/v1/users/{user.id}', headers=bearer(forge(**claims))
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -168,7 +168,7 @@ def test_token_missing_claim_is_rejected(client, user, missing):
 def test_refresh_token_cannot_be_used_as_access_token(client, user):
     token = create_token(user.id, user.token_version, TokenType.REFRESH)
 
-    response = client.delete(f'/users/{user.id}', headers=bearer(token))
+    response = client.delete(f'/v1/users/{user.id}', headers=bearer(token))
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -176,6 +176,6 @@ def test_refresh_token_cannot_be_used_as_access_token(client, user):
 def test_token_with_stale_version_is_rejected(client, user):
     token = create_token(user.id, user.token_version + 1, TokenType.ACCESS)
 
-    response = client.delete(f'/users/{user.id}', headers=bearer(token))
+    response = client.delete(f'/v1/users/{user.id}', headers=bearer(token))
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
