@@ -9,9 +9,9 @@ def allowed(limit: str) -> int:
 
 def test_general_limit_applies_to_every_route(client):
     for _ in range(allowed(settings.RATE_LIMIT_DEFAULT)):
-        client.post('/auth/refresh')
+        client.post('/v1/auth/refresh')
 
-    response = client.post('/auth/refresh')
+    response = client.post('/v1/auth/refresh')
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert response.json() == {'detail': 'Too many requests, try again later'}
@@ -34,10 +34,10 @@ def test_signup_has_its_own_stricter_limit(client, user, faker):
 
     for _ in range(allowed(settings.SIGNUP_RATE_LIMIT)):
         # Duplicates answer 409 before hashing, so the test stays fast.
-        response = client.post('/users', json=payload)
+        response = client.post('/v1/users', json=payload)
         assert response.status_code == HTTPStatus.CONFLICT
 
-    response = client.post('/users', json=payload)
+    response = client.post('/v1/users', json=payload)
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
 

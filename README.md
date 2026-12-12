@@ -20,6 +20,7 @@ Everything in this repository is meant to be copied, renamed and extended.
 - [Database and migrations](#database-and-migrations)
 - [Sysadmin seed](#sysadmin-seed)
 - [Email](#email)
+- [Production checklist](#production-checklist)
 - [Testing](#testing)
 - [Tooling and configuration](#tooling-and-configuration)
 - [Continuous integration](#continuous-integration)
@@ -35,12 +36,17 @@ Everything in this repository is meant to be copied, renamed and extended.
 - **Fully async** — async engine, `AsyncSession`, async route handlers and services end to end.
 - **Layered architecture** — routers handle HTTP, services hold business rules, models hold persistence. Services never import FastAPI.
 - **Domain exceptions** — business errors are raised as plain Python exceptions and translated to HTTP status codes by a single global handler.
-- **JWT authentication** — login, token refresh, password hashing with Argon2, and a reusable `CurrentUser` dependency.
-- **Sysadmin bootstrap** — a `UserRole` enum and an idempotent startup seed create the first privileged user from environment variables.
-- **Transactional email** — an async SMTP sender with autoescaped Jinja2 templates and a dark-mode-ready welcome email.
+- **JWT authentication** — login by email or username, typed access and refresh tokens, revocation on password change, Argon2 hashing off the event loop, and a reusable `CurrentUser` dependency.
+- **Account safety** — the current password is required to change your own password or email, rate limits on the whole API with stricter ones on login, signup and account changes, and one error text for duplicates and for bad logins.
+- **Roles and policies** — a `UserRole` enum, an idempotent startup seed for the first sysadmin, and a `policies/` layer for who may do what, including a guard that always keeps one sysadmin.
+- **One transaction per request** — `get_session` commits or rolls back, and services only `flush`.
+- **Observability** — request ids, leveled access and audit logs, security headers and opt-in CORS.
+- **Versioned API** — resources under `/v1`, paginated lists with `total`, and `/health` with a bounded database check.
+- **Safe defaults** — an unset `ENVIRONMENT` means production, placeholder secrets are refused there, and the OpenAPI schema is hidden.
+- **Transactional email** — an async SMTP sender with autoescaped Jinja2 templates and a dark-mode-ready welcome email (not called by any endpoint yet, see [Email](#email)).
 - **100% test coverage** — statements and branches, enforced across the whole `app/` package.
 - **Real PostgreSQL in tests** — Testcontainers spins up a throwaway database, so tests exercise the same engine as production.
-- **Ready-made tooling** — Ruff (lint + format), typos, Alembic, Dependabot and a pull-request CI gate that must pass before anything reaches `master`.
+- **Ready-made tooling** — Ruff (lint + format), Pyright, typos, Alembic, Dependabot and a pull-request CI gate (migrations, lint, types, tests) that must pass before anything reaches `master`.
 
 ---
 
@@ -55,10 +61,12 @@ Everything in this repository is meant to be copied, renamed and extended.
 | Migrations | Alembic (async template) |
 | Settings | pydantic-settings |
 | Auth | PyJWT + pwdlib (Argon2) |
+| Rate limiting | slowapi (on top of `limits`) |
 | Email | aiosmtplib + Jinja2 |
 | Dependency manager | Poetry 2.x |
 | Task runner | poethepoet (Poetry plugin) |
 | Lint + format | Ruff |
+| Type checking | Pyright |
 | Spell check | typos |
 | Tests | pytest, pytest-asyncio, pytest-cov, pytest-random-order |
 | Test data | Faker, factory-boy, freezegun |
@@ -97,8 +105,9 @@ poetry install
 # 2. Create your local environment file
 cp .env.example .env
 
-# 3. Edit .env: database credentials, a fresh secret key, the sysadmin
-#    account and the SMTP settings (see Environment variables)
+# 3. Edit .env: ENVIRONMENT=development for local work, database credentials,
+#    a fresh secret key, the sysadmin account and the SMTP settings
+#    (see Environment variables)
 
 # 4. Start PostgreSQL (credentials match DATABASE_URL in .env.example)
 docker compose up -d --wait
@@ -112,7 +121,7 @@ poetry serve
 
 `compose.yaml` runs `postgres:16` with a named volume (`pgdata`), so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. If port `5432` is already in use on your machine, change the left side of `ports` in `compose.yaml` and the port in `DATABASE_URL`.
 
-The API is then available at `http://127.0.0.1:8000`, with interactive docs at `/docs` and `/redoc`.
+The API is then available at `http://127.0.0.1:8000`, with interactive docs at `/docs` and `/redoc` **when `ENVIRONMENT=development`**. `.env.example` ships with `ENVIRONMENT=production` and placeholder secrets, which the app refuses to start with, so edit the copy before the first run.
 
 To activate the virtual environment in your shell:
 
@@ -137,13 +146,21 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | No | `7` | Refresh token lifetime |
 | `RATE_LIMIT_DEFAULT` | No | `100/minute` | General limit per client address, applied to every route except `/health` |
-| `SIGNUP_RATE_LIMIT` | No | `5/minute` | Stricter limit for `POST /users`, which runs Argon2 and is public |
+| `SIGNUP_RATE_LIMIT` | No | `5/minute` | Stricter limit for `POST /v1/users`, which runs Argon2 and is public |
+| `ACCOUNT_CHANGE_RATE_LIMIT` | No | `5/minute` | Strict limit for `PUT` and `PATCH` on a user, because a stolen token could use them to guess the current password |
+| `LOG_LEVEL` | No | `INFO` | Minimum level shown for the `app` loggers (`DEBUG`, `INFO`, `WARNING` or `ERROR`). It is a floor, not the level of each message: failed logins are `WARNING` and 5xx responses are `ERROR` whatever you set, as long as the floor is not above them |
+| `CORS_ORIGINS` | No | `[]` | JSON list of allowed origins, e.g. `["https://app.example.com"]`. Empty means CORS is off. `*` is refused in production |
+| `DB_POOL_SIZE` | No | `5` | Connections kept in the pool |
+| `DB_MAX_OVERFLOW` | No | `10` | Extra connections allowed under load |
+| `DB_POOL_TIMEOUT_SECONDS` | No | `10` | How long a request waits for a free connection |
+| `DB_CONNECT_TIMEOUT_SECONDS` | No | `5` | How long opening a connection may take |
+| `HEALTH_CHECK_TIMEOUT_SECONDS` | No | `3` | `/health` answers `503` if the database takes longer |
 | `LOGIN_RATE_LIMIT` | No | `10/minute` | Login attempts allowed per client address, in [`limits`](https://limits.readthedocs.io) notation (`5/minute`, `100/hour`). A malformed value stops the app at startup |
 | `RATE_LIMIT_STORAGE_URI` | No | `memory://` | Where the counters live. Use `redis://host:6379` to share them across workers |
 | `SYSADMIN_USERNAME` | **Yes** | `sysadmin` | Username of the seeded sysadmin |
 | `SYSADMIN_EMAIL` | **Yes** | `sysadmin@email.com` | Email of the seeded sysadmin, used to log in |
 | `SYSADMIN_PASSWORD` | **Yes** | a strong password | Password of the seeded sysadmin |
-| `SMTP_HOST` | **Yes** | `smtp.example.com` | SMTP server host |
+| `SMTP_HOST` | **Yes** | `smtp.example.com` | SMTP server host. All `SMTP_*` values are required even though no endpoint sends email yet |
 | `SMTP_PORT` | No (defaults to `587`) | `587` | SMTP server port |
 | `SMTP_USER` | **Yes** | `user@example.com` | SMTP login |
 | `SMTP_PASSWORD` | **Yes** | a strong password | SMTP password |
@@ -171,20 +188,11 @@ Two things worth knowing:
 - **The URL driver matters.** It must be an async dialect (`postgresql+psycopg://`). A plain `postgresql://` URL fails at import time, because `create_async_engine` rejects sync drivers.
 - **`.env` is gitignored**, `.env.example` is committed. Never commit real credentials.
 - **Every variable marked required has no default.** The app fails at import with `Field required` if one is missing, so existing `.env` files need the `SYSADMIN_*` and `SMTP_*` keys copied from `.env.example`.
-- **Change `SYSADMIN_PASSWORD` before deploying.** The value in `.env.example` is a placeholder; see [Sysadmin seed](#sysadmin-seed).
+- **Placeholders are refused in production.** With `ENVIRONMENT=production`, a `SECRET_KEY` or `SYSADMIN_PASSWORD` that still starts with `change-me` stops the app at startup. `.env.example` ships with `ENVIRONMENT=production`, so copy it and edit it before the first run, or set `ENVIRONMENT=development` locally.
 
 ### Disabling the docs in production
 
-`app/main.py` reads `settings.is_production` to decide whether to expose the documentation:
-
-```python
-app = FastAPI(
-    docs_url=None if settings.is_production else '/docs',
-    redoc_url=None if settings.is_production else '/redoc',
-)
-```
-
-Note that `/openapi.json` is **still served** in production. Disabling the docs pages alone does not hide the API schema — the full contract can be reconstructed from that endpoint. If you need the API to be opaque, also pass `openapi_url=None`.
+`documentation_urls()` in `app/main.py` reads `settings.is_production` and turns off `/docs`, `/redoc` **and** `/openapi.json` together. Hiding the pages alone would not hide the API: the full contract can be rebuilt from the schema endpoint.
 
 ---
 
@@ -198,7 +206,8 @@ Defined in `[tool.poe.tasks]`. Because `poetry_command = ""` is set, they run as
 | `poetry lint` | Runs `ruff check` |
 | `poetry format` | Runs `ruff check --fix` then `ruff format` |
 | `poetry coverage` | Regenerates the HTML coverage report (`coverage html --show-contexts`) |
-| `poetry test` | Runs lint, then the test suite, then `coverage` |
+| `poetry typecheck` | Runs `pyright` |
+| `poetry test` | Runs lint, then the type check, then the test suite, then `coverage` |
 
 `poetry test` accepts extra arguments through `$POE_EXTRA_ARGS`, so you can narrow a run:
 
@@ -220,18 +229,20 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── dependabot.yml          # Weekly pip dependency updates
 │   └── workflows/ci.yaml       # CI on pull requests: migrations check + lint + tests
 ├── app/
-│   ├── main.py                 # App factory, router wiring, exception handler
+│   ├── main.py                 # App wiring: /v1 routers, middleware, CORS, error handlers
 │   ├── settings.py             # Pydantic settings loaded from .env
 │   ├── database.py             # Async engine, get_session dependency, DbSession alias
-│   ├── security.py             # Password hashing and JWT creation (pure helpers)
+│   ├── security.py             # Password hashing (sync and async) and JWT creation
 │   ├── dependencies.py         # get_current_user, CurrentUser alias
 │   ├── exceptions.py           # Domain exceptions (HTTP-agnostic)
 │   ├── rate_limit.py           # slowapi limiter, general limit dependency
+│   ├── observability.py        # Request id, access log, audit log, security headers
 │   ├── seed.py                 # Idempotent sysadmin seed, run on startup
 │   ├── mail.py                 # Async SMTP sender (aiosmtplib + Jinja2)
 │   ├── policies/
-│   │   └── user.py             # Who may manage/delete whom (can_manage, ensure_can_delete)
+│   │   └── user.py             # Who may do what to whom (manage, list, delete, role, password check)
 │   ├── enums/
+│   │   ├── token.py            # TokenType
 │   │   ├── user.py             # UserRole
 │   │   └── __init__.py         # Re-exports
 │   ├── templates/
@@ -242,13 +253,14 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   │   ├── user.py             # User model
 │   │   └── __init__.py         # Re-exports so metadata sees every table
 │   ├── schemas/
-│   │   ├── user.py             # UserSchema, UserPublic, UserList
-│   │   ├── token.py            # Token
+│   │   ├── user.py             # UserSchema, UserReplace, UserUpdate, UserRoleUpdate, UserPublic, UserList
+│   │   ├── token.py            # TokenPair, Token
 │   │   ├── message.py          # Message
 │   │   └── filters.py          # FilterPage (pagination)
 │   ├── routers/
-│   │   ├── users.py            # /users endpoints
-│   │   └── auth.py             # /auth endpoints
+│   │   ├── users.py            # /v1/users endpoints
+│   │   ├── auth.py             # /v1/auth endpoints
+│   │   └── health.py           # /health
 │   └── services/
 │       ├── user.py             # User business rules
 │       └── auth.py             # Authentication business rules
@@ -256,8 +268,12 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   └── versions/
 ├── tests/
 │   ├── conftest.py             # Fixtures and UserFactory
-│   ├── test_main.py            # Root endpoint
-│   ├── test_database.py        # get_session dependency
+│   ├── test_main.py            # Error mapping, docs urls, /v1 layout
+│   ├── test_database.py        # get_session and the unit of work
+│   ├── test_migrations.py      # upgrade, check and downgrade on a real database
+│   ├── test_observability.py   # Request id, logs, audit, headers, CORS
+│   ├── test_rate_limit.py      # General, login, signup limits
+│   ├── test_settings.py        # Startup validation
 │   ├── test_security.py        # JWT behaviour
 │   ├── test_seed.py            # Sysadmin seed
 │   ├── test_mail.py            # Email rendering and sending
@@ -294,6 +310,7 @@ flowchart TD
 
     subgraph Domain["Domain layer"]
         Service["services/<br/><small>business rules, no FastAPI</small>"]
+        Policy["policies/<br/><small>who may do what</small>"]
         Errors["exceptions.py<br/><small>DomainError subclasses</small>"]
     end
 
@@ -305,6 +322,7 @@ flowchart TD
     Client -->|request| Router
     Router -->|validates with| Schema
     Router -->|delegates to| Service
+    Service -->|asks| Policy
     Service -->|queries| Model
     Model -->|AsyncSession| Db
 
@@ -321,15 +339,16 @@ Solid arrows are the happy path; dashed arrows are the error path. The key prope
 Routers declare paths, status codes and response models, then delegate. They stay short by design.
 
 ```python
-@router.post('/', status_code=HTTPStatus.CREATED, response_model=UserPublic)
-async def create_user(data: UserSchema, session: DbSession):
-    new_user = await user_service.create_user(session, data)
-    return new_user
+@router.get('/{user_id}', response_model=UserPublic)
+async def read_user(
+    user_id: int, session: DbSession, current_user: CurrentUser
+):
+    return await user_service.get_user(session, user_id, current_user)
 ```
 
 ### Services — the business rules
 
-Services receive an `AsyncSession` plus plain data, return models, and raise domain exceptions. **They never import FastAPI**, which makes them testable without HTTP.
+Services receive an `AsyncSession` plus plain data, return models, and raise domain exceptions. They ask `policies/` whether the action is allowed and call `audit()` for security-relevant events. They only `flush`; the commit belongs to the request (see [Unit of work](#unit-of-work)). **They never import FastAPI**, which makes them testable without HTTP.
 
 ### Domain exceptions and the global handler
 
@@ -352,9 +371,13 @@ This keeps every user-facing error text in one file. Pass an argument (`UserNotF
 ```python
 STATUS_BY_ERROR = {
     UserAlreadyExists: HTTPStatus.CONFLICT,
+    CannotDeleteLastSysadmin: HTTPStatus.CONFLICT,
+    CannotDemoteLastSysadmin: HTTPStatus.CONFLICT,
     UserNotFound: HTTPStatus.NOT_FOUND,
     NotEnoughPermissions: HTTPStatus.FORBIDDEN,
+    IncorrectPassword: HTTPStatus.FORBIDDEN,
     InvalidCredentials: HTTPStatus.UNAUTHORIZED,
+    TooManyRequests: HTTPStatus.TOO_MANY_REQUESTS,
 }
 
 
@@ -364,6 +387,8 @@ async def domain_error_handler(request: Request, exc: DomainError):
     return JSONResponse(status_code=status, content={'detail': str(exc)})
 ```
 
+The real handler also adds `WWW-Authenticate: Bearer` to a `401` and `Retry-After` to a `429`.
+
 This is what keeps routers free of `try/except`. Unmapped `DomainError` subclasses fall back to `400`.
 
 The response shape (`{'detail': ...}`) intentionally matches FastAPI's own `HTTPException`, so clients see one consistent error format.
@@ -372,11 +397,11 @@ HTTP-level tests assert the literal text (`{'detail': 'Incorrect email or passwo
 
 ### Annotated dependency aliases
 
-Ruff's `FAST002` rule requires `Annotated` dependencies. Each alias lives next to the function it wraps, which avoids a circular import that a central `dependencies.py` would create:
+Ruff's `FAST002` rule requires `Annotated` dependencies. Each alias lives next to the function it wraps. The ones that need the user model sit in `app/dependencies.py`, which imports `app/database.py` and `app/security.py` but is imported by neither, so there is no cycle:
 
 ```python
 # app/database.py
-DbSession = Annotated[AsyncSession, Depends(get_session)]
+DbSession = Annotated[AsyncSession, Depends(get_session, scope='function')]
 
 # app/dependencies.py
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -384,7 +409,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 Usage: `async def update_user(session: DbSession, current_user: CurrentUser)`.
 
-One consequence: `Annotated` parameters have no default value, so they must come **before** any parameter that does. `read_users(session, skip=0, limit=100)` — not the other way around.
+One consequence: `Annotated` parameters have no default value, so they must come **before** any parameter that does. In `read_users(session, current_user, filters)`, a `limit: int = 100` parameter would have to go last.
 
 ---
 
@@ -392,30 +417,38 @@ One consequence: `Annotated` parameters have no default value, so they must come
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/health` | — | Liveness plus database ping; `503` if the database is unreachable |
-| `POST` | `/users/` | — | Create a user |
-| `GET` | `/users/` | Bearer (SYSADMIN) | List users (paginated, ordered by id). Regular users get `403`, because the list exposes every email |
-| `PUT` | `/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user) |
-| `PATCH` | `/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user) |
-| `DELETE` | `/users/{user_id}` | Bearer | Delete your own user (SYSADMIN: any user; the last SYSADMIN cannot be deleted, `409`) |
-| `POST` | `/auth/token` | — | Log in, returns an access token |
-| `POST` | `/auth/refresh` | Bearer (refresh token) | Exchange a refresh token for a new access and refresh token |
+| `GET` | `/health` | — | Liveness plus database ping (bounded by `HEALTH_CHECK_TIMEOUT_SECONDS`); `503` if the database is unreachable. Not versioned and not rate limited |
+| `POST` | `/v1/users/` | — | Create a user |
+| `GET` | `/v1/users/` | Bearer (SYSADMIN) | List users (paginated, ordered by id) with `total`, `offset` and `limit`. Regular users get `403`, because the list exposes every email |
+| `GET` | `/v1/users/{user_id}` | Bearer | Read your own user (SYSADMIN: any user) |
+| `PUT` | `/v1/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user). Changing the password or email of your own account needs `current_password` |
+| `PATCH` | `/v1/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user). Same `current_password` rule |
+| `PUT` | `/v1/users/{user_id}/role` | Bearer (SYSADMIN) | Change a user's role. The last sysadmin cannot be demoted (`409`) |
+| `DELETE` | `/v1/users/{user_id}` | Bearer | Delete your own user, or any regular user as SYSADMIN. A sysadmin can delete only itself, never another sysadmin (demote first), and never the last one (`409`) |
+| `POST` | `/v1/auth/token` | — | Log in, returns an access token and a refresh token |
+| `POST` | `/v1/auth/refresh` | Bearer (refresh token) | Exchange a refresh token for a new access and refresh token |
 
 ### Authentication flow
 
-1. `POST /auth/token` with form fields `username` (the user's **email or username**, case-insensitive) and `password`, following the OAuth2 password flow. A value containing `@` is looked up as an email, anything else as a username, so a username can never shadow someone else's email. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
-2. The response is `{"access_token": "...", "token_type": "bearer"}`.
+1. `POST /v1/auth/token` with form fields `username` (the user's **email or username**, case-insensitive) and `password`, following the OAuth2 password flow. A value containing `@` is looked up as an email, anything else as a username, so a username can never shadow someone else's email. Emails are lowercased on input (schemas, login and seed) and by migration `d4a9b7c15e68` for existing rows. Usernames get the same treatment (migration `f6c1d9e37a80`, constraint `ck_users_username_lowercase`). Input rules: username 3–50 characters (trimmed, lowercased), password 8–128 characters. The database enforces the email rule with the `ck_users_email_lowercase` check constraint (`email = lower(email)`), so even raw SQL cannot insert a mixed-case email.
+2. The response is `{"access_token": "...", "refresh_token": "...", "token_type": "bearer"}`.
 3. Send `Authorization: Bearer <token>` on protected routes.
-4. When the access token expires, call `POST /auth/refresh` sending the **refresh token** as the Bearer token. It returns a new pair.
+4. When the access token expires, call `POST /v1/auth/refresh` sending the **refresh token** as the Bearer token. It returns a new pair.
 
 ```bash
 # Log in
-curl -X POST http://127.0.0.1:8000/auth/token \
+curl -X POST http://127.0.0.1:8000/v1/auth/token \
   -d "username=user@example.com&password=secret"
 
-# Use the token
-curl http://127.0.0.1:8000/users/ \
-  -H "Authorization: Bearer $TOKEN"
+# Use the access token
+curl http://127.0.0.1:8000/v1/users/1 \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+
+# Change your own password (needs the current one)
+curl -X PATCH http://127.0.0.1:8000/v1/users/1 \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "a-new-password", "current_password": "secret"}'
 ```
 
 **The `sub` claim holds the user id** (as a string) — `get_current_user` in `app/dependencies.py` looks the user up by id, so changing an email does not invalidate tokens and no email is leaked in the JWT.
@@ -427,7 +460,7 @@ Login returns two tokens, told apart by the `type` claim:
 | Token | `type` | Lifetime | Accepted by |
 | --- | --- | --- | --- |
 | Access | `access` | `ACCESS_TOKEN_EXPIRE_MINUTES` | every protected route |
-| Refresh | `refresh` | `REFRESH_TOKEN_EXPIRE_DAYS` | `POST /auth/refresh` only |
+| Refresh | `refresh` | `REFRESH_TOKEN_EXPIRE_DAYS` | `POST /v1/auth/refresh` only |
 
 Claims are fixed in `create_token` (`app/security.py`): `sub` (user id), `type`, `ver`, `iat`, `exp`. Callers cannot add or override claims. Sending a refresh token to a normal route, or an access token to `/auth/refresh`, returns `401`.
 
@@ -437,19 +470,20 @@ Claims are fixed in `create_token` (`app/security.py`): `sub` (user id), `type`,
 
 ### Rate limiting
 
-Limits are per client address, in [`limits`](https://limits.readthedocs.io) notation, and come in two layers:
+Limits are per client address, in [`limits`](https://limits.readthedocs.io) notation, and come in two layers: a general one, and stricter ones on the routes that are expensive or sensitive.
 
 | Scope | Variable | Default | Mechanism |
 | --- | --- | --- | --- |
 | Every route except `/health` | `RATE_LIMIT_DEFAULT` | `100/minute` | `enforce_general_limit` dependency on the `users` and `auth` routers |
-| `POST /auth/token` | `LOGIN_RATE_LIMIT` | `10/minute` | `@limiter.limit` (slowapi) |
-| `POST /users` | `SIGNUP_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), because signup hashes a password with Argon2 |
+| `POST /v1/auth/token` | `LOGIN_RATE_LIMIT` | `10/minute` | `@limiter.limit` (slowapi) |
+| `POST /v1/users` | `SIGNUP_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), because signup hashes a password with Argon2 |
+| `PUT`, `PATCH /v1/users/{id}` | `ACCOUNT_CHANGE_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), against guessing the current password |
 
-Every attempt counts, successful or not. Past a limit the API answers `429` with `{"detail": "Too many requests, try again later"}` and a `Retry-After` header. A request to login or signup counts against both its own limit and the general one. All three values are validated at startup, so a typo fails fast instead of with a `500`.
+Every attempt counts, successful or not. Past a limit the API answers `429` with `{"detail": "Too many requests, try again later"}` and a `Retry-After` header. A request to login or signup counts against both its own limit and the general one. All four values are validated at startup, so a typo fails fast instead of with a `500`.
 
 `/health` is not limited: its router is simply not given the general dependency, so probes never get a `429`.
 
-**Why the general limit is a dependency and not slowapi's `default_limits`.** `default_limits` is enforced by `SlowAPIMiddleware`, which finds the route through `route.endpoint`. On current FastAPI versions, routers added with `include_router` are wrapped in a structure the middleware cannot see, so it finds no handler and silently limits nothing. The tests would catch a regression (`tests/test_rate_limit.py`). The endpoints decorated with `@limiter.limit` keep `request` and `response` in their signature on purpose: slowapi reads the first to find the client and writes the rate-limit headers into the second.
+**Why the general limit is a dependency and not slowapi's `default_limits`.** `default_limits` is enforced by `SlowAPIMiddleware`, which finds the route through `route.endpoint`. On current FastAPI versions, routers added with `include_router` are wrapped in a structure the middleware cannot see, so it finds no handler and silently limits nothing. The tests would catch a regression (`tests/test_rate_limit.py`). The endpoints decorated with `@limiter.limit` keep `request` in their signature even when the body does not use it: slowapi reads it to find the client. The limiter runs without `headers_enabled`, so successful responses carry no `X-RateLimit-*` headers; that option would force a `response` parameter on every decorated endpoint. The `429` still carries `Retry-After`.
 
 - **Counters are per process by default** (`memory://`). With several workers each one counts on its own, and a restart clears everything. Set `RATE_LIMIT_STORAGE_URI=redis://...` for a shared count. Redis adds a network call to every request.
 - **Behind a reverse proxy**, `request.client.host` is the proxy address, so every user shares one counter. Run Uvicorn with `--proxy-headers` and a trusted forwarded-for list, or limit in the proxy.
@@ -457,7 +491,7 @@ Every attempt counts, successful or not. Past a limit the API answers `429` with
 
 ### Pagination
 
-`GET /users/` accepts `offset` and `limit` as query parameters, validated by `FilterPage`:
+`GET /v1/users/` accepts `offset` and `limit` as query parameters, validated by `FilterPage`, and answers with the page plus `total` (how many users exist, not how many are in the page), `offset` and `limit`, so a client can draw pagination controls:
 
 ```python
 class FilterPage(BaseModel):
@@ -469,21 +503,56 @@ Passing the model through `Annotated[FilterPage, Query()]` flattens it into ordi
 
 The `le=100` ceiling is deliberate: without it, `?limit=999999` would drag the whole table.
 
+### API versioning
+
+Every resource lives under `/v1` (`API_PREFIX` in `app/main.py`). `/health` stays at the root so probes keep working when the version changes. `OAuth2PasswordBearer(tokenUrl='v1/auth/token')` in `app/security.py` must match the real login path; `tests/test_main.py` compares it with the OpenAPI schema, so the Swagger *Authorize* button cannot silently break.
+
+### Unit of work
+
+`get_session` (`app/database.py`) owns the transaction of each request: it commits when the request succeeds and rolls back when anything raises, `DomainError` included. Services only `flush`, so several of them can run inside one request and either all persist or none does. The one exception is `seed_sysadmin`, which runs outside any request and commits its own session.
+
+`DbSession` declares the dependency with `scope='function'`. With the default scope, the commit would run **after** the response was sent, and a failed commit could still have answered `201` to the client. `tests/test_database.py` forces a commit failure and asserts the client sees `500`; it fails if the scope is removed.
+
+Inside a service, catch `IntegrityError` around `flush`, call `rollback` and raise the domain error, as `create_user` does.
+
+### Security headers and CORS
+
+`SecurityHeadersMiddleware` (`app/observability.py`) adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store` to every response (without overriding one the route set). In production it also adds `Strict-Transport-Security` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'`. The policy is production-only because it would break the Swagger page, which only exists outside production.
+
+CORS is **off** until `CORS_ORIGINS` lists at least one origin. Credentials are never enabled: the API authenticates with a `Bearer` header, not cookies. A `*` origin is accepted in development and refused in production.
+
+### Observability
+
+`RequestContextMiddleware` is a pure ASGI middleware, not `BaseHTTPMiddleware`, so it does not break context variables or streaming. For each request it:
+
+- takes the id from `X-Request-ID` when it matches `[A-Za-z0-9._-]{8,64}`, otherwise generates one. A client-supplied id lands in every log line, so anything that could forge or break a line is discarded;
+- returns the id in the `X-Request-ID` response header, error responses included. An unhandled exception is logged with its traceback while the id is still set, and answered as `500 {"detail": "Internal server error"}` with the id and the security headers;
+- logs one access line to `app.access`: method, path, status and duration. The query string and headers are **not** logged because they can carry tokens.
+
+Every line carries `request_id=...`. `audit(event, **fields)` writes security-relevant events to `app.audit`: `login.succeeded`, `login.failed` (without the identifier), `password.confirmation_failed`, `token.refreshed`, `user.created`, `password.changed`, `email.changed`, `role.changed` and `user.deleted`, with user ids only. Never pass passwords, tokens or emails to `audit`.
+
+**Levels follow the outcome**, so a filter on `WARNING` or `ERROR` finds problems. `audit(event, level=...)` defaults to `INFO`; `login.failed` and `password.confirmation_failed` use `WARNING`. Access lines use `INFO` for 2xx and 3xx, `WARNING` for 4xx and `ERROR` for 5xx. `LOG_LEVEL` only sets the floor below which nothing is shown. Audit events are emitted before the request commits, so a commit that fails afterwards leaves a line for an action that did not persist.
+
 ### Authorization rules
 
-`PUT` and `DELETE` on `/users/{user_id}` only allow users to act on **their own** record. A mismatch raises `NotEnoughPermissions` → `403`.
+The rules live in `app/policies/user.py`, away from both the routers and the services' queries:
 
-`User.role` is stored but not enforced: a sysadmin is treated like any other user. Role-based rules, such as letting a sysadmin manage other users, are left for you to add.
+- **Own record or sysadmin.** `GET`, `PUT`, `PATCH` and `DELETE` on `/v1/users/{user_id}` work on your own record; a sysadmin works on anyone's. Anything else is `NotEnoughPermissions` → `403`. The service runs this check **before** looking the user up, so a `403` never reveals whether a user exists.
+- **Listing and role changes are for sysadmins.** `GET /v1/users/` returns every email, so regular users get `403`.
+- **The current password is required** to change your own password or email (`ensure_password_confirmed`). A stolen access token alone is therefore not enough to take over an account. A wrong or missing value is `IncorrectPassword` → `403`, deliberately not `401`: the session is still valid, and a `401` would make clients log the user out. A sysadmin acting on someone else does not know that password, so the check applies only when the actor is the target. A sysadmin changing its own password does need it. `PUT` always carries a password, so it always needs `current_password`.
+- **Sysadmin lifecycle.** A sysadmin can delete only itself, never another sysadmin: demote first with `PUT /v1/users/{id}/role`. The last sysadmin can be neither deleted nor demoted. Both checks lock the sysadmin rows with `SELECT ... FOR UPDATE`, so two concurrent requests cannot each see the other sysadmin alive and leave none. `tests/services/test_user.py` proves it with two real sessions.
 
 ### Error responses
 
 | Status | When |
 | --- | --- |
 | `401` | Missing, malformed, expired token, or bad credentials |
-| `403` | Acting on another user's record |
+| `403` | Acting on another user's record, a sysadmin-only action, or a missing/incorrect `current_password` |
 | `404` | User not found |
-| `409` | Username or email already taken |
+| `409` | Username or email already taken, or the last sysadmin would be deleted or demoted |
 | `422` | Request body or query parameters failed validation |
+| `429` | A rate limit was hit; see `Retry-After` |
+| `500` | Unhandled error: `{"detail": "Internal server error"}`, with `X-Request-ID` to find the traceback in the logs |
 
 Authentication failures all return the same message (`Incorrect email or password` on login, `Could not validate credentials` on token checks) regardless of cause. This is intentional — distinguishing "unknown email" from "wrong password" enables user enumeration. Tests assert this, so any attempt to make the messages more specific will fail the suite.
 
@@ -502,6 +571,15 @@ The same rule applies to duplicates: signup and update both answer `409` with `U
 class User:
     __tablename__ = 'users'
 
+    __table_args__ = (
+        CheckConstraint(
+            'username = lower(username)', name='ck_users_username_lowercase'
+        ),
+        CheckConstraint(
+            'email = lower(email)', name='ck_users_email_lowercase'
+        ),
+    )
+
     id: Mapped[int] = mapped_column(init=False, primary_key=True)
     username: Mapped[str] = mapped_column(unique=True)
     password: Mapped[str]
@@ -511,16 +589,23 @@ class User:
         default=UserRole.USER,
         server_default=UserRole.USER.name,
     )
+    token_version: Mapped[int] = mapped_column(default=0, server_default='0')
     created_at: Mapped[datetime] = mapped_column(
-        init=False, server_default=func.now()
+        DateTime(timezone=True), init=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        init=False, server_default=func.now(), onupdate=func.now()
+        DateTime(timezone=True),
+        init=False,
+        server_default=func.now(),
+        onupdate=func.now(),
     )
 ```
 
 - **`role`** is stored as a `VARCHAR` (`native_enum=False`), not a PostgreSQL enum type, so adding a role later is a plain migration instead of an `ALTER TYPE`.
 - **`updated_at`** is refreshed on update through `onupdate=func.now()` — see the note in [Testing](#testing) about the time mock.
+- **Timestamps are `timestamptz`.** Migration `b8e3f5a7c214` converted the old `timestamp` columns. Those values were written in the database session's time zone, so the migration reads them with the server's `TimeZone` setting. If your sessions used another zone, run `SET TIME ZONE '<zone>'` before upgrading.
+- **`token_version`** is bumped on every password change and copied into each token as `ver`; a token whose `ver` no longer matches is rejected.
+- **The two `CHECK` constraints** make the database refuse a mixed-case username or email, even from raw SQL.
 
 Enums live in `app/enums/`, one module per domain, and are re-exported from `app/enums/__init__.py`. They sit outside `app/models/` so schemas and services can import them without loading the ORM.
 
@@ -549,7 +634,7 @@ poetry run alembic downgrade -1
 poetry run alembic history
 ```
 
-**Always review autogenerated migrations.** Alembic does not detect every change — renames appear as drop + create, and server defaults or constraint changes are often missed.
+**Always review autogenerated migrations.** Alembic does not detect every change — renames appear as drop + create, and server defaults or constraint changes are often missed. CI runs `alembic upgrade head` and `alembic check`, and `tests/test_migrations.py` also rolls everything back to `base` and up again, so a model change without a migration, or a migration that cannot be reversed, fails the build. Migrations that rewrite data (`d4a9b7c15e68`, `f6c1d9e37a80`) abort when two rows would collide, so back up before running them on real data.
 
 `migrations/` is excluded from Ruff (`extend-exclude`), because Alembic generates files in its own style (double quotes, long lines). Fighting that on every `revision` is not worth it.
 
@@ -563,15 +648,15 @@ The template seeds a sysadmin only. It does not seed an ordinary demo user, beca
 
 Things to know before relying on it:
 
-- **No endpoint checks `role` yet.** A sysadmin has no extra permissions today. See [Authorization rules](#authorization-rules).
-- **The seed runs in every environment.** If you deploy with the placeholder from `.env.example`, the sysadmin has a known password. Set a real one, or add a startup check that refuses weak defaults when `ENVIRONMENT=production`.
+- **Workers do not race.** The seed takes a transaction-level advisory lock (`pg_advisory_xact_lock`), so when several workers start together the others wait for the first one to commit and then see its sysadmin. `tests/test_seed.py` runs four seeds at once.
+- **Placeholders do not reach production.** With `ENVIRONMENT=production`, the app refuses to start while `SYSADMIN_PASSWORD` or `SECRET_KEY` still starts with `change-me`. The seed itself still runs in every environment.
 - **Tests skip it.** The `client` fixture replaces `seed_sysadmin` with a no-op so the lifespan never touches the real `DATABASE_URL`. `tests/test_seed.py` calls the function directly against the test database.
 
 ---
 
 ## Email
 
-`send_email` in `app/mail.py` renders a Jinja2 template from `app/templates/emails/` and sends it through `aiosmtplib`, using the `SMTP_*` settings.
+`send_email` in `app/mail.py` renders a Jinja2 template from `app/templates/emails/` and sends it through `aiosmtplib`, using the `SMTP_*` settings. **No endpoint calls it yet**, and public signup deliberately does not: `welcome.html` prints a plain-text temporary password, so wiring it to signup would email the password the user just chose. Use it for a flow where an administrator creates the account, and send it from a `BackgroundTasks` task so the request does not wait for SMTP.
 
 ```python
 from app.mail import send_email
@@ -606,10 +691,23 @@ open('/tmp/welcome_preview.html', 'w').write(html)
 
 ---
 
+## Production checklist
+
+- **`ENVIRONMENT=production`**, with a real `SECRET_KEY` (at least 32 random characters) and a real `SYSADMIN_PASSWORD`. The app refuses the `change-me` placeholders.
+- **Run migrations before starting the app**: `alembic upgrade head`. Back up first if you are upgrading from a version that predates the lowercase and timezone migrations.
+- **`CORS_ORIGINS`**: list only the browser origins that need the API, or leave it empty.
+- **Rate limits behind a proxy**: start Uvicorn with `--proxy-headers` and a trusted forwarded-for list (or limit at the proxy), otherwise every client shares the proxy's address. With more than one worker, set `RATE_LIMIT_STORAGE_URI` to Redis.
+- **Database pool**: size `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` so that workers times connections stays under PostgreSQL's `max_connections`.
+- **Health checks**: point the load balancer at `/health` (`503` means the database is down). It is not versioned and not rate limited.
+- **Logs**: ship the `app.access` and `app.audit` loggers to your log system, alert on `WARNING` and above, and use `X-Request-ID` to join a client report to its lines. `LOG_LEVEL=INFO` keeps both.
+- **HTTPS** is terminated in front of the app; the app sends HSTS in production but does not redirect.
+
+---
+
 ## Testing
 
 ```bash
-poetry test                              # lint + full suite + HTML coverage
+poetry test                              # lint + type check + full suite + HTML coverage
 poetry run pytest                        # suite only
 poetry run pytest tests/routers -v       # a subset
 poetry run pytest --cov-report=term-missing   # show uncovered lines
@@ -646,9 +744,13 @@ The container fixture is deliberately **synchronous**: an async fixture with `sc
 | --- | --- | --- |
 | `engine` | session | Async engine bound to the Testcontainers database |
 | `session` | function | `AsyncSession` with a freshly created schema |
-| `client` | function | `TestClient` with `get_session` overridden to use the test session, and the startup seed disabled |
+| `client` | function | `TestClient` with `get_session` overridden to use the test session, and the startup seed disabled. The override never commits, so use the `real_session_client` in `tests/test_database.py` when a test must exercise the real unit of work |
 | `user` | function | A persisted user; `user.clean_password` holds the plaintext password |
 | `other_user` | function | A second persisted user, for permission tests |
+| `sysadmin` | function | A persisted user with the `SYSADMIN` role; `clean_password` is set |
+| `other_sysadmin` | function | A second sysadmin, for the last-sysadmin and concurrency tests |
+| `sysadmin_token` | function | A valid bearer token for `sysadmin` |
+| `reset_rate_limiter` | function, autouse | Clears the rate-limit counters, so one test cannot exhaust another's budget |
 | `users` | function | Four persisted users, for pagination tests |
 | `token` | function | A valid bearer token for `user` |
 | `mock_db_time` | function | Context manager that freezes `created_at`/`updated_at` |
@@ -693,10 +795,10 @@ The Faker pytest plugin seeds every test with `DEFAULT_SEED = 0` and calls `fake
 
 ### `mock_db_time`
 
-`created_at` and `updated_at` use `server_default=func.now()`, so the database decides their value and date assertions would be impossible. `mock_db_time` registers a temporary SQLAlchemy `before_insert` hook:
+`created_at` and `updated_at` are timezone-aware (`timestamptz`) and use `server_default=func.now()`, so the database decides their value and date assertions would be impossible. `mock_db_time` registers a temporary SQLAlchemy `before_insert` hook:
 
 ```python
-with mock_db_time(model=User) as time:
+with mock_db_time(model=User) as time:  # an aware UTC datetime
     session.add(User(...))
     await session.commit()
 ```
@@ -721,9 +823,11 @@ The 31-minute gap is tied to `ACCESS_TOKEN_EXPIRE_MINUTES=30`. Raising that valu
 
 - `tests/routers/` — HTTP level, through `TestClient`: status codes, JSON bodies, auth headers.
 - `tests/services/` — unit level, through `session` only: business rules and domain exceptions.
-- `tests/test_security.py`, `tests/test_database.py`, `tests/test_main.py`, `tests/test_seed.py`, `tests/test_mail.py` — the corresponding top-level modules. `test_mail.py` mocks `aiosmtplib.send`, so no email leaves the machine.
+- `tests/test_security.py`, `tests/test_database.py`, `tests/test_main.py`, `tests/test_seed.py`, `tests/test_mail.py` and the other top-level modules — the corresponding code. `test_mail.py` mocks `aiosmtplib.send`, so no email leaves the machine.
+- `tests/test_migrations.py` creates a throwaway database inside the test container and runs `alembic upgrade head`, `alembic check`, `downgrade base` and `upgrade head` through a subprocess, because `migrations/env.py` reads `settings.DATABASE_URL` at import time.
+- Two tests prove locking with **two real sessions**: concurrent seeds, and two sysadmins demoting each other at once. Each one fails if you remove the lock it guards (`pg_advisory_xact_lock`, `with_for_update()`).
 
-Router tests already exercise the happy paths of the services. The service tests exist for the error branches — including two (`UserNotFound` on update/delete) that are **unreachable through the API**, because the permission check runs first and guarantees the user exists. Those tests use an unpersisted `unknown_user` fixture with a fabricated id.
+Router tests already exercise the happy paths of the services. The service tests exist for the error branches. For a regular user, `UserNotFound` on update/delete is unreachable because the permission check runs first and guarantees the user exists; a sysadmin can reach it. The service tests use an unpersisted `unknown_user` fixture with a fabricated id.
 
 `tests/` and every subdirectory contain `__init__.py`. This is not decorative: without it, pytest's default `prepend` import mode imports test modules by bare filename, so `tests/test_user.py` and `tests/routers/test_user.py` would collide with `import file mismatch`.
 
@@ -738,7 +842,7 @@ Tests run in **random order** (`--random-order`), which surfaces hidden inter-te
 ```toml
 [tool.ruff]
 line-length = 79
-extend-exclude = ['migrations']
+extend-exclude = ['migrations', '.claude']
 
 [tool.ruff.lint]
 preview = true
@@ -750,6 +854,17 @@ quote-style = 'single'
 ```
 
 Rule sets: `I` (import sorting), `F` (pyflakes), `E`/`W` (pycodestyle), `PL` (pylint), `PT` (pytest style), `FAST` (FastAPI-specific).
+
+### Pyright
+
+```toml
+[tool.pyright]
+include = ['app', 'tests']
+pythonVersion = '3.14'
+typeCheckingMode = 'standard'
+```
+
+`poetry test` runs `ruff check`, then `pyright`, then the suite. The `pyright` package downloads Node on its first run, so the first run needs network access. Fix type errors in the code instead of silencing them with `# type: ignore`.
 
 ### Coverage
 
@@ -789,7 +904,9 @@ poetry install
 
 ## Continuous integration
 
-`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test`. A Postgres 16 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
+`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test` (lint, type check, tests). A Postgres 16 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
+
+`poetry test` includes Pyright, which downloads Node the first time it runs, so the first CI run needs outbound network access.
 
 The plugin injection step is required. Without `pipx inject poetry "poethepoet[poetry_plugin]"`, the runner fails with `The requested command test does not exist` — `poethepoet` is a Poetry plugin, not a project dependency.
 
@@ -847,6 +964,7 @@ Why literals:
 
 - The test suite does **not** connect to `DATABASE_URL` — Testcontainers provides its own database. The variable only exists because `app/database.py` calls `create_async_engine(settings.DATABASE_URL)` at import time, and the engine is lazy, so it never actually connects. It only has to be a **syntactically valid async URL**.
 - SMTP is mocked and the startup seed is skipped, so no SMTP or sysadmin value is ever used.
+- `ENVIRONMENT: development` is needed because `.env.example`-style placeholders are refused in production and the docs are hidden there.
 - Pointing CI at real credentials would expose them to every pull request build for no benefit.
 - **Dependabot and fork PRs cannot read repository secrets.** With a required check, a workflow that depends on `secrets.*` would fail on every Dependabot PR and make it impossible to merge.
 - `${{ vars.X }}` is also risky: every settings field without a default is required, so an unset repository variable expands to an **empty string**, and `ACCESS_TOKEN_EXPIRE_MINUTES=''` raises a `ValidationError` at import.
@@ -874,7 +992,7 @@ If you plan to use `commitizen` or `semantic-release`, prefer the standard `buil
 - **Routers use plural** (`routers/users.py`) — the HTTP resource is a collection.
 - **Services use singular** (`services/user.py`) — the domain operates on one entity at a time.
 - **Models are unprefixed** (`User`, not `UserModel`) — the module path already carries that information.
-- **Schemas are named by role**: `UserSchema` (input), `UserPublic` (output), `UserList` (collection).
+- **Schemas are named by role**: `UserSchema` (signup), `UserReplace` (`PUT`), `UserUpdate` (`PATCH`), `UserRoleUpdate`, `UserPublic` (output), `UserList` (page with `total`).
 
 ### Schemas
 
@@ -892,13 +1010,23 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 
 **`greenlet` is a direct dependency.** SQLAlchemy declares it conditionally, and its platform marker list omits `arm64` — the value macOS reports on Apple Silicon. Poetry would resolve it, write it to the lock file and then skip installation without any error, leaving `ValueError: the greenlet library is required to use this function` at runtime. Declaring it directly bypasses the marker.
 
-**Tests require Docker.** This buys fidelity: SQLite behaves differently from PostgreSQL in ways this codebase touches. Transaction state after an `IntegrityError` is the clearest example — PostgreSQL aborts the transaction and *requires* the rollback in `update_user`, while SQLite would let the test pass without it.
+**Tests require Docker.** This buys fidelity: SQLite behaves differently from PostgreSQL in ways this codebase touches. Transaction state after an `IntegrityError` is the clearest example — PostgreSQL aborts the transaction and *requires* the rollback after a failed `flush` in the services, while SQLite would let the test pass without it.
 
 **`Field(init=False)` in settings.** `Settings()` takes no arguments, but Pylance synthesizes an `__init__` from the model fields and reports missing arguments. `init=False` removes them from that synthetic signature. The trade-off is that you can no longer construct `Settings(DATABASE_URL=...)` explicitly — `# type: ignore[call-arg]` on the instantiation is the alternative if you want to keep that door open.
 
-**The sysadmin seed runs on every startup.** It is idempotent, but it also means the app needs a reachable database and valid `SYSADMIN_*` values to boot, and a placeholder password reaches production if you forget to change it.
+**The sysadmin seed runs on every startup.** It is idempotent and safe across workers, but it also means the app needs a reachable database and valid `SYSADMIN_*` values to boot.
 
-**`UserNotFound` is currently dead code** on the API surface, for the reason given in [Testing](#testing). It is kept as a guard for future admin routes that would edit other users.
+**Settings are a module-level singleton.** `settings = Settings()` is built at import, so importing any module without a complete environment fails. Tests construct `Settings()` again under `monkeypatch.setenv`. Moving to a factory is possible but touches every import, so it is left as is.
+
+**The template needs Python 3.14.** `requires-python` is `>=3.14`, and `get_current_user` uses the unparenthesized `except A, B:` form from PEP 758. `ruff format` on a 3.14 target removes the parentheses, so adding them back fights the formatter. Lower the requirement only if you also rewrite those clauses.
+
+**What the template does not include.** Each of these is a product decision, not an oversight:
+
+- **No logout.** The client discards its tokens, but a stateless JWT stays valid until it expires. Real revocation needs the server: `POST /v1/auth/logout` that bumps `token_version` (every device, cheap) or a `jti` denylist (one session, needs storage).
+- **No email verification**, so anyone can register an address that is not theirs, and a signup that works still reveals that a name was free.
+- **No absolute session limit.** `/v1/auth/refresh` returns a new pair each time, so an active client never has to log in again.
+- **No application `Dockerfile`.** `compose.yaml` only starts PostgreSQL.
+- **Rate-limit counters live in one process** unless you point `RATE_LIMIT_STORAGE_URI` at Redis.
 
 **`package-mode = false`.** This is an application, not a distributable library, so Poetry does not try to install the project itself. Without it, `poetry install` fails with `No file/folder found for package fastapi-template`, since the code lives in `app/` rather than `fastapi_template/`.
 
@@ -910,12 +1038,13 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 
 1. **Model** — create `app/models/<resource>.py` and import `table_registry` from `app.models.base`.
 2. **Re-export** — add it to `app/models/__init__.py` and to `__all__`. If it needs an enum, put it in `app/enums/<domain>.py` and re-export it from `app/enums/__init__.py`.
-3. **Migration** — `poetry run alembic revision --autogenerate -m "create <resource> table"`, then review the output.
+3. **Migration** — `poetry run alembic revision --autogenerate -m "create <resource> table"`, then review the output. Use `DateTime(timezone=True)` for timestamps.
 4. **Schemas** — create `app/schemas/<resource>.py` with the input/output models.
-5. **Service** — create `app/services/<resource>.py`. Take `AsyncSession` as the first argument, raise domain exceptions, import nothing from FastAPI.
-6. **Exceptions** — add any new `DomainError` subclasses and map them in `STATUS_BY_ERROR`.
-7. **Router** — create `app/routers/<resources>.py` with its own `prefix` and `tags`, then `include_router` it in `app/main.py`.
-8. **Tests** — HTTP tests in `tests/routers/`, rule tests in `tests/services/`. Remember `__init__.py` in new directories.
+5. **Policy** — if the resource has ownership or role rules, put them in `app/policies/<resource>.py` instead of inside the service.
+6. **Service** — create `app/services/<resource>.py`. Take `AsyncSession` as the first argument, `flush` instead of `commit`, raise domain exceptions, call `audit()` for security-relevant changes, import nothing from FastAPI.
+7. **Exceptions** — add any new `DomainError` subclasses with their `message`, and map them in `STATUS_BY_ERROR`.
+8. **Router** — create `app/routers/<resources>.py` with its own `prefix` and `tags`, then `include_router` it in `app/main.py` under `API_PREFIX` with `dependencies=general_limit`. Add `@limiter.limit(...)` (and a `request: Request` parameter) to routes that are expensive or sensitive.
+9. **Tests** — HTTP tests in `tests/routers/`, rule tests in `tests/services/`. Remember `__init__.py` in new directories. The suite must keep **100% coverage** and pass `pyright`.
 
 ### Growing beyond layers
 
@@ -928,9 +1057,9 @@ app/auth/{router.py,schemas.py,service.py}
 
 Do not start there — it only pays off once the layers themselves get large.
 
-### If you add an `/auth` sub-path
+### If you change the `/v1/auth` path or the API prefix
 
-`OAuth2PasswordBearer(tokenUrl='auth/token')` in `app/security.py` must match the real login URL. If the auth router's prefix changes, update it — otherwise the *Authorize* button in `/docs` breaks silently while the tests keep passing, since they call the URL directly.
+`OAuth2PasswordBearer(tokenUrl='v1/auth/token')` in `app/security.py` must match the real login URL. If the prefix or the auth router's prefix changes, update it, or the *Authorize* button in `/docs` breaks. `tests/test_main.py` compares the two, so the suite fails instead of the button breaking silently.
 
 ## License
 

@@ -23,7 +23,6 @@ from app.settings import settings
 # (`redis://host:6379`) to share them.
 limiter = Limiter(
     key_func=get_remote_address,
-    headers_enabled=True,
     storage_uri=settings.RATE_LIMIT_STORAGE_URI,
 )
 

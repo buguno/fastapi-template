@@ -3,6 +3,7 @@ from http import HTTPStatus
 import pytest
 
 from app.schemas.user import UserPublic
+from app.settings import settings
 
 
 def test_create_user(client, faker):
@@ -11,7 +12,7 @@ def test_create_user(client, faker):
     email = faker.email()
 
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': username,
             'email': email,
@@ -23,18 +24,19 @@ def test_create_user(client, faker):
         'username': username,
         'email': email,
         'id': 1,
+        'role': 'USER',
     }
 
 
 def test_read_users_without_credentials(client):
-    response = client.get('/users/')
+    response = client.get('/v1/users/')
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
 def test_read_users_as_regular_user_is_forbidden(client, token):
     response = client.get(
-        '/users/', headers={'Authorization': f'Bearer {token}'}
+        '/v1/users/', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.FORBIDDEN
@@ -43,7 +45,7 @@ def test_read_users_as_regular_user_is_forbidden(client, token):
 
 def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
     response = client.get(
-        '/users/', headers={'Authorization': f'Bearer {sysadmin_token}'}
+        '/v1/users/', headers={'Authorization': f'Bearer {sysadmin_token}'}
     )
 
     assert response.status_code == HTTPStatus.OK
@@ -51,13 +53,16 @@ def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
         'users': [
             UserPublic.model_validate(item).model_dump()
             for item in (sysadmin, user)
-        ]
+        ],
+        'total': 2,
+        'offset': 0,
+        'limit': 100,
     }
 
 
 def test_read_users_with_pagination(client, sysadmin_token, users):
     response = client.get(
-        '/users/?offset=1&limit=2',
+        '/v1/users/?offset=1&limit=2',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -72,7 +77,7 @@ def test_read_users_with_pagination(client, sysadmin_token, users):
 )
 def test_read_users_with_invalid_pagination(client, sysadmin_token, query):
     response = client.get(
-        f'/users/?{query}',
+        f'/v1/users/?{query}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -85,12 +90,13 @@ def test_update_user(client, user, token, faker):
     password = faker.password()
 
     response = client.put(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
         json={
             'username': username,
             'email': email,
             'password': password,
+            'current_password': user.clean_password,
         },
     )
     assert response.status_code == HTTPStatus.OK
@@ -98,6 +104,7 @@ def test_update_user(client, user, token, faker):
         'username': username,
         'email': email,
         'id': user.id,
+        'role': 'USER',
     }
 
 
@@ -107,7 +114,7 @@ def test_update_integrity_error(client, user, token, faker):
     password = faker.password()
 
     client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': username,
             'email': email,
@@ -116,12 +123,13 @@ def test_update_integrity_error(client, user, token, faker):
     )
 
     response_update = client.put(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
         json={
             'username': username,
             'email': user.email,
             'password': password,
+            'current_password': user.clean_password,
         },
     )
 
@@ -133,20 +141,20 @@ def test_update_integrity_error(client, user, token, faker):
 
 def test_delete_user(client, user, token):
     response = client.delete(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
     )
     assert response.status_code == HTTPStatus.OK
     assert response.json() == {'message': 'User deleted'}
 
 
-def test_create_user_duplicated_returns_conflict(client, user):
+def test_create_user_duplicated_returns_conflict(client, user, faker):
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': user.username,
             'email': user.email,
-            'password': 'whatever',
+            'password': faker.password(),
         },
     )
 
@@ -157,7 +165,7 @@ def test_patch_user_changes_only_sent_fields(client, user, token, faker):
     username = faker.user_name()
 
     response = client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
         json={'username': username},
     )
@@ -167,6 +175,7 @@ def test_patch_user_changes_only_sent_fields(client, user, token, faker):
         'username': username,
         'email': user.email,
         'id': user.id,
+        'role': 'USER',
     }
 
 
@@ -174,12 +183,15 @@ def test_patch_user_password_keeps_login_working(client, user, token, faker):
     new_password = faker.password()
 
     client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
-        json={'password': new_password},
+        json={
+            'password': new_password,
+            'current_password': user.clean_password,
+        },
     )
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': new_password},
     )
 
@@ -190,7 +202,7 @@ def test_patch_user_from_another_user_is_forbidden(
     client, user, other_user, token
 ):
     response = client.patch(
-        f'/users/{other_user.id}',
+        f'/v1/users/{other_user.id}',
         headers={'Authorization': f'Bearer {token}'},
         json={'username': 'hacked'},
     )
@@ -202,7 +214,7 @@ def test_sysadmin_can_update_another_user(client, sysadmin_token, user, faker):
     username = faker.user_name()
 
     response = client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
         json={'username': username},
     )
@@ -213,7 +225,7 @@ def test_sysadmin_can_update_another_user(client, sysadmin_token, user, faker):
 
 def test_sysadmin_can_delete_another_user(client, sysadmin_token, user):
     response = client.delete(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -224,7 +236,7 @@ def test_delete_last_sysadmin_returns_conflict(
     client, sysadmin, sysadmin_token
 ):
     response = client.delete(
-        f'/users/{sysadmin.id}',
+        f'/v1/users/{sysadmin.id}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -234,7 +246,7 @@ def test_delete_last_sysadmin_returns_conflict(
 
 def test_create_user_lowercases_email(client, faker):
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': faker.user_name(),
             'email': 'MiXeD@Test.COM',
@@ -250,7 +262,7 @@ def test_create_user_with_email_differing_only_by_case_conflicts(
     client, user, faker
 ):
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': faker.user_name(),
             'email': user.email.upper(),
@@ -263,9 +275,12 @@ def test_create_user_with_email_differing_only_by_case_conflicts(
 
 def test_patch_user_lowercases_email(client, user, token):
     response = client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
-        json={'email': 'NEW@Test.com'},
+        json={
+            'email': 'NEW@Test.com',
+            'current_password': user.clean_password,
+        },
     )
 
     assert response.json()['email'] == 'new@test.com'
@@ -290,14 +305,14 @@ def test_create_user_rejects_invalid_input(client, faker, field, value):
     }
     payload[field] = value
 
-    response = client.post('/users', json=payload)
+    response = client.post('/v1/users', json=payload)
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 def test_patch_user_rejects_short_password(client, user, token):
     response = client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers={'Authorization': f'Bearer {token}'},
         json={'password': 'short'},
     )
@@ -307,7 +322,7 @@ def test_patch_user_rejects_short_password(client, user, token):
 
 def test_create_user_lowercases_and_strips_username(client, faker):
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': '  MiXeD_Name ',
             'email': faker.email(),
@@ -323,7 +338,7 @@ def test_create_user_with_username_differing_only_by_case_conflicts(
     client, user, faker
 ):
     response = client.post(
-        '/users',
+        '/v1/users',
         json={
             'username': user.username.upper(),
             'email': faker.email(),
@@ -345,7 +360,207 @@ def test_duplicate_message_does_not_reveal_which_field_collided(
     }
     payload[field] = getattr(user, field)
 
-    response = client.post('/users', json=payload)
+    response = client.post('/v1/users', json=payload)
 
     assert response.status_code == HTTPStatus.CONFLICT
     assert response.json() == {'detail': 'Username or email already exists'}
+
+
+def test_password_change_without_current_password_is_forbidden(
+    client, user, token, faker
+):
+    response = client.patch(
+        f'/v1/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'password': faker.password()},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json() == {
+        'detail': 'Current password is missing or incorrect'
+    }
+
+
+def test_wrong_current_password_does_not_end_the_session(
+    client, user, token, faker
+):
+    headers = {'Authorization': f'Bearer {token}'}
+
+    response = client.patch(
+        f'/v1/users/{user.id}',
+        headers=headers,
+        json={'password': faker.password(), 'current_password': 'wrong-pass'},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert 'WWW-Authenticate' not in response.headers
+    assert (
+        client.patch(
+            f'/v1/users/{user.id}',
+            headers=headers,
+            json={'username': 'still-in'},
+        ).status_code
+        == HTTPStatus.OK
+    )
+
+
+def test_put_without_current_password_is_forbidden(client, user, token, faker):
+    response = client.put(
+        f'/v1/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'username': user.username,
+            'email': user.email,
+            'password': faker.password(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_account_changes_have_a_strict_rate_limit(client, user, token, faker):
+    headers = {'Authorization': f'Bearer {token}'}
+    allowed = int(settings.ACCOUNT_CHANGE_RATE_LIMIT.split('/')[0])
+
+    for _ in range(allowed):
+        client.patch(
+            f'/v1/users/{user.id}',
+            headers=headers,
+            json={'password': faker.password(), 'current_password': 'guess'},
+        )
+
+    response = client.patch(
+        f'/v1/users/{user.id}',
+        headers=headers,
+        json={'password': faker.password(), 'current_password': 'guess'},
+    )
+
+    assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_get_own_user(client, user, token):
+    response = client.get(
+        f'/v1/users/{user.id}', headers={'Authorization': f'Bearer {token}'}
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['id'] == user.id
+
+
+def test_get_another_user_is_forbidden(client, other_user, token):
+    response = client.get(
+        f'/v1/users/{other_user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_sysadmin_gets_any_user(client, user, sysadmin_token):
+    response = client.get(
+        f'/v1/users/{user.id}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_get_unknown_user_as_sysadmin(client, sysadmin_token):
+    response = client.get(
+        '/v1/users/999999',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+def test_sysadmin_promotes_a_user(client, user, sysadmin_token):
+    response = client.put(
+        f'/v1/users/{user.id}/role',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+        json={'role': 'SYSADMIN'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['role'] == 'SYSADMIN'
+
+
+def test_regular_user_cannot_change_roles(client, user, token):
+    response = client.put(
+        f'/v1/users/{user.id}/role',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'role': 'SYSADMIN'},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_change_role_of_unknown_user(client, sysadmin_token):
+    response = client.put(
+        '/v1/users/999999/role',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+        json={'role': 'USER'},
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+def test_change_role_rejects_unknown_role(client, user, sysadmin_token):
+    response = client.put(
+        f'/v1/users/{user.id}/role',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+        json={'role': 'ROOT'},
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+
+def test_last_sysadmin_cannot_be_demoted(client, sysadmin, sysadmin_token):
+    response = client.put(
+        f'/v1/users/{sysadmin.id}/role',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+        json={'role': 'USER'},
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.json() == {'detail': 'Cannot demote the last sysadmin'}
+
+
+def test_sysadmin_cannot_delete_another_sysadmin(
+    client, other_sysadmin, sysadmin_token
+):
+    response = client.delete(
+        f'/v1/users/{other_sysadmin.id}',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_demote_then_delete_another_sysadmin(
+    client, other_sysadmin, sysadmin_token
+):
+    headers = {'Authorization': f'Bearer {sysadmin_token}'}
+
+    client.put(
+        f'/v1/users/{other_sysadmin.id}/role',
+        headers=headers,
+        json={'role': 'USER'},
+    )
+    response = client.delete(f'/v1/users/{other_sysadmin.id}', headers=headers)
+
+    assert response.status_code == HTTPStatus.OK
+
+
+def test_total_counts_every_user_not_just_the_page(
+    client, sysadmin_token, users
+):
+    response = client.get(
+        '/v1/users/?offset=1&limit=2',
+        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    )
+
+    body = response.json()
+    assert len(body['users']) == 2  # noqa: PLR2004
+    assert body['total'] == len(users) + 1
+    assert (body['offset'], body['limit']) == (1, 2)

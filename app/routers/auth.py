@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.database import DbSession
@@ -19,7 +19,6 @@ OAuth2Form = Annotated[OAuth2PasswordRequestForm, Depends()]
 @limiter.limit(settings.LOGIN_RATE_LIMIT)
 async def login_for_access_token(
     request: Request,
-    response: Response,
     form_data: OAuth2Form,
     session: DbSession,
 ):

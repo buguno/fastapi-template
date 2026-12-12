@@ -1,3 +1,4 @@
+import secrets
 from http import HTTPStatus
 
 import pytest
@@ -11,7 +12,7 @@ from app.settings import settings
 
 def test_get_token(client, user):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': user.clean_password},
     )
     token = response.json()
@@ -23,7 +24,7 @@ def test_get_token(client, user):
 
 def test_get_token_with_unknown_email(client, user, faker):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': faker.email(), 'password': user.clean_password},
     )
 
@@ -33,7 +34,7 @@ def test_get_token_with_unknown_email(client, user, faker):
 
 def test_get_token_with_wrong_password(client, user, faker):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': faker.password()},
     )
 
@@ -43,7 +44,7 @@ def test_get_token_with_wrong_password(client, user, faker):
 
 def login(client, user):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': user.email, 'password': user.clean_password},
     )
     return response.json()
@@ -60,7 +61,7 @@ def test_refresh_with_refresh_token(client, user):
     tokens = login(client, user)
 
     response = client.post(
-        '/auth/refresh',
+        '/v1/auth/refresh',
         headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
     )
 
@@ -71,7 +72,7 @@ def test_refresh_with_refresh_token(client, user):
 
 def test_refresh_rejects_access_token(client, token):
     response = client.post(
-        '/auth/refresh', headers={'Authorization': f'Bearer {token}'}
+        '/v1/auth/refresh', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -79,7 +80,7 @@ def test_refresh_rejects_access_token(client, token):
 
 
 def test_refresh_token_without_credentials(client):
-    response = client.post('/auth/refresh')
+    response = client.post('/v1/auth/refresh')
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -90,7 +91,7 @@ def test_refresh_works_after_access_token_expired(client, user):
 
     with freeze_time('2023-07-14 13:00:00'):
         response = client.post(
-            '/auth/refresh',
+            '/v1/auth/refresh',
             headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
         )
 
@@ -103,7 +104,7 @@ def test_refresh_token_expires(client, user):
 
     with freeze_time('2023-07-22 12:00:00'):
         response = client.post(
-            '/auth/refresh',
+            '/v1/auth/refresh',
             headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
         )
 
@@ -115,18 +116,21 @@ def test_password_change_invalidates_old_tokens(client, user, faker):
     headers = {'Authorization': f'Bearer {tokens["access_token"]}'}
 
     client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers=headers,
-        json={'password': faker.password()},
+        json={
+            'password': faker.password(),
+            'current_password': user.clean_password,
+        },
     )
 
     assert (
-        client.delete(f'/users/{user.id}', headers=headers).status_code
+        client.delete(f'/v1/users/{user.id}', headers=headers).status_code
         == HTTPStatus.UNAUTHORIZED
     )
     assert (
         client.post(
-            '/auth/refresh',
+            '/v1/auth/refresh',
             headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
         ).status_code
         == HTTPStatus.UNAUTHORIZED
@@ -137,13 +141,13 @@ def test_patch_without_password_keeps_tokens_valid(client, user, token, faker):
     headers = {'Authorization': f'Bearer {token}'}
 
     client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers=headers,
         json={'username': faker.user_name()},
     )
 
     response = client.patch(
-        f'/users/{user.id}',
+        f'/v1/users/{user.id}',
         headers=headers,
         json={'username': faker.user_name()},
     )
@@ -153,7 +157,7 @@ def test_patch_without_password_keeps_tokens_valid(client, user, token, faker):
 
 def test_get_token_with_email_in_different_case(client, user):
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={
             'username': user.email.upper(),
             'password': user.clean_password,
@@ -176,7 +180,7 @@ def test_login_verifies_a_hash_even_for_unknown_email(
     monkeypatch.setattr(auth, 'verify_password_async', spy)
 
     response = client.post(
-        '/auth/token',
+        '/v1/auth/token',
         data={'username': faker.email(), 'password': faker.password()},
     )
 
@@ -184,9 +188,11 @@ def test_login_verifies_a_hash_even_for_unknown_email(
     assert verified == [DUMMY_PASSWORD_HASH]
 
 
-def attempt_login(client, identifier, password='wrong-pass'):
+def attempt_login(client, identifier, password=None):
+    password = password or secrets.token_urlsafe(12)
+
     return client.post(
-        '/auth/token', data={'username': identifier, 'password': password}
+        '/v1/auth/token', data={'username': identifier, 'password': password}
     )
 
 

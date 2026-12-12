@@ -8,6 +8,8 @@ from pydantic import (
     StringConstraints,
 )
 
+from app.enums import UserRole
+
 NormalizedEmail = Annotated[EmailStr, AfterValidator(str.lower)]
 NormalizedUsername = Annotated[
     str,
@@ -24,10 +26,19 @@ class UserSchema(BaseModel):
     password: Password
 
 
+class UserReplace(UserSchema):
+    current_password: str | None = None
+
+
 class UserUpdate(BaseModel):
     username: NormalizedUsername | None = None
     email: NormalizedEmail | None = None
     password: Password | None = None
+    current_password: str | None = None
+
+
+class UserRoleUpdate(BaseModel):
+    role: UserRole
 
 
 class UserPublic(BaseModel):
@@ -36,7 +47,11 @@ class UserPublic(BaseModel):
     id: int
     username: str
     email: EmailStr
+    role: UserRole
 
 
 class UserList(BaseModel):
     users: list[UserPublic]
+    total: int
+    offset: int
+    limit: int
