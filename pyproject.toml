@@ -37,7 +37,8 @@ dev = [
     "testcontainers (>=4.15.0,<5.0.0)",
     "factory-boy (>=3.3.3,<4.0.0)",
     "freezegun (>=1.5.5,<2.0.0)",
-    "pyright (>=1.1.414,<2.0.0)"
+    "pyright (>=1.1.414,<2.0.0)",
+    "pre-commit (>=4.7.0,<5.0.0)"
 ]
 
 [tool.pyright]
@@ -47,7 +48,7 @@ typeCheckingMode = 'standard'
 
 [tool.ruff]
 line-length = 79
-extend-exclude = ['migrations']
+extend-exclude = ['migrations', '.claude']
 
 [tool.ruff.lint]
 preview = true
