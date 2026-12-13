@@ -49,15 +49,22 @@ jobs:
       - name: 📥 Checkout repository
         uses: actions/checkout@v5
 
-      - name: 🐍 Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-
       - name: 📦 Install Poetry
         run: |
           pipx install poetry
           pipx inject poetry "poethepoet[poetry_plugin]"
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: poetry
+
+      - name: 💾 Cache the pyright Node download
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pyright-python
+          key: pyright-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
 
       - name: 🔧 Install dependencies
         run: poetry install
