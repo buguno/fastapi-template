@@ -425,9 +425,10 @@ One consequence: `Annotated` parameters have no default value, so they must come
 | `PUT` | `/v1/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user). Changing the password or email of your own account needs `current_password` |
 | `PATCH` | `/v1/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user). Same `current_password` rule |
 | `PUT` | `/v1/users/{user_id}/role` | Bearer (SYSADMIN) | Change a user's role. The last sysadmin cannot be demoted (`409`) |
-| `DELETE` | `/v1/users/{user_id}` | Bearer | Delete your own user, or any regular user as SYSADMIN. A sysadmin can delete only itself, never another sysadmin (demote first), and never the last one (`409`) |
+| `DELETE` | `/v1/users/{user_id}` | Bearer | Delete your own user (the JSON body `{"current_password": "..."}` is required), or any regular user as SYSADMIN (no body). A sysadmin can delete only itself, never another sysadmin (demote first), and never the last one (`409`) |
 | `POST` | `/v1/auth/token` | — | Log in, returns an access token and a refresh token |
 | `POST` | `/v1/auth/refresh` | Bearer (refresh token) | Exchange a refresh token for a new access and refresh token |
+| `POST` | `/v1/auth/logout` | Bearer (access token) | End every session of the user, on every device: it bumps `token_version`, so all access and refresh tokens issued before stop working |
 
 ### Authentication flow
 
@@ -478,7 +479,7 @@ Limits are per client address, in [`limits`](https://limits.readthedocs.io) nota
 | Every route except `/health` | `RATE_LIMIT_DEFAULT` | `100/minute` | `enforce_general_limit` dependency on the `users` and `auth` routers |
 | `POST /v1/auth/token` | `LOGIN_RATE_LIMIT` | `10/minute` | `@limiter.limit` (slowapi) |
 | `POST /v1/users` | `SIGNUP_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), because signup hashes a password with Argon2 |
-| `PUT`, `PATCH /v1/users/{id}` | `ACCOUNT_CHANGE_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), against guessing the current password |
+| `PUT`, `PATCH`, `DELETE /v1/users/{id}` | `ACCOUNT_CHANGE_RATE_LIMIT` | `5/minute` | `@limiter.limit` (slowapi), against guessing the current password |
 
 Every attempt counts, successful or not. Past a limit the API answers `429` with `{"detail": "Too many requests, try again later"}` and a `Retry-After` header. A request to login or signup counts against both its own limit and the general one. All four values are validated at startup, so a typo fails fast instead of with a `500`.
 
@@ -528,7 +529,7 @@ CORS is **off** until `CORS_ORIGINS` lists at least one origin. Credentials are 
 
 - takes the id from `X-Request-ID` when it matches `[A-Za-z0-9._-]{8,64}`, otherwise generates one. A client-supplied id lands in every log line, so anything that could forge or break a line is discarded;
 - returns the id in the `X-Request-ID` response header, error responses included. An unhandled exception is logged with its traceback while the id is still set, and answered as `500 {"detail": "Internal server error"}` with the id and the security headers;
-- logs one access line to `app.access`: method, path, status and duration. The query string and headers are **not** logged because they can carry tokens.
+- logs one access line to `app.access`: method, path, status and duration. The query string and headers are **not** logged because they can carry tokens. The method and path are escaped (`unicode_escape`) before they are logged, because the server decodes `%0A` in a path and a client could otherwise forge a log line.
 
 Every line carries `request_id=...`. `audit(event, **fields)` writes security-relevant events to `app.audit`: `login.succeeded`, `login.failed` (without the identifier), `password.confirmation_failed`, `token.refreshed`, `user.created`, `password.changed`, `email.changed`, `role.changed` and `user.deleted`, with user ids only. Never pass passwords, tokens or emails to `audit`.
 
@@ -540,7 +541,7 @@ The rules live in `app/policies/user.py`, away from both the routers and the ser
 
 - **Own record or sysadmin.** `GET`, `PUT`, `PATCH` and `DELETE` on `/v1/users/{user_id}` work on your own record; a sysadmin works on anyone's. Anything else is `NotEnoughPermissions` → `403`. The service runs this check **before** looking the user up, so a `403` never reveals whether a user exists.
 - **Listing and role changes are for sysadmins.** `GET /v1/users/` returns every email, so regular users get `403`.
-- **The current password is required** to change your own password or email (`ensure_password_confirmed`). A stolen access token alone is therefore not enough to take over an account. A wrong or missing value is `IncorrectPassword` → `403`, deliberately not `401`: the session is still valid, and a `401` would make clients log the user out. A sysadmin acting on someone else does not know that password, so the check applies only when the actor is the target. A sysadmin changing its own password does need it. `PUT` always carries a password, so it always needs `current_password`.
+- **The current password is required** to change your own password or email, and to delete your own account (`ensure_password_confirmed`). A stolen access token alone is therefore not enough to take over an account. A wrong or missing value is `IncorrectPassword` → `403`, deliberately not `401`: the session is still valid, and a `401` would make clients log the user out. A sysadmin acting on someone else does not know that password, so the check applies only when the actor is the target. A sysadmin changing its own password does need it. `PUT` always carries a password, so it always needs `current_password`.
 - **Sysadmin lifecycle.** A sysadmin can delete only itself, never another sysadmin: demote first with `PUT /v1/users/{id}/role`. The last sysadmin can be neither deleted nor demoted. Both checks lock the sysadmin rows with `SELECT ... FOR UPDATE`, so two concurrent requests cannot each see the other sysadmin alive and leave none. `tests/services/test_user.py` proves it with two real sessions.
 
 ### Error responses
@@ -1057,7 +1058,7 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 
 **What the template does not include.** Each of these is a product decision, not an oversight:
 
-- **No logout.** The client discards its tokens, but a stateless JWT stays valid until it expires. Real revocation needs the server: `POST /v1/auth/logout` that bumps `token_version` (every device, cheap) or a `jti` denylist (one session, needs storage).
+- **Logout ends every session, not one.** `POST /v1/auth/logout` bumps `token_version`, so all devices are signed out; the client should also discard its tokens. Ending a single session would need a `jti` denylist with storage. Refresh tokens are still not rotated and reuse is not detected, so a stolen refresh token works until the user logs out or changes the password.
 - **No email verification**, so anyone can register an address that is not theirs, and a signup that works still reveals that a name was free.
 - **No absolute session limit.** `/v1/auth/refresh` returns a new pair each time, so an active client never has to log in again.
 - **Rate-limit counters live in one process** unless you point `RATE_LIMIT_STORAGE_URI` at Redis.
