@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.database import DbSession
-from app.dependencies import RefreshUser
+from app.dependencies import CurrentUser, RefreshUser
 from app.rate_limit import limiter
+from app.schemas.message import Message
 from app.schemas.token import Token
 from app.services import auth as auth_service
 from app.settings import settings
@@ -34,3 +35,10 @@ async def refresh_tokens(user: RefreshUser):
     tokens = auth_service.refresh(user)
 
     return Token(**tokens.model_dump())
+
+
+@router.post('/logout', response_model=Message)
+async def logout(user: CurrentUser, session: DbSession):
+    await auth_service.logout(session, user)
+
+    return {'message': 'Logged out'}

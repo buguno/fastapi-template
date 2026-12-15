@@ -1,6 +1,6 @@
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import TokenType
@@ -52,3 +52,16 @@ def refresh(user: User) -> TokenPair:
     audit('token.refreshed', user_id=user.id)
 
     return issue_tokens(user)
+
+
+async def revoke_sessions(session: AsyncSession, user_id: int) -> None:
+    await session.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(token_version=User.token_version + 1)
+    )
+
+
+async def logout(session: AsyncSession, user: User) -> None:
+    await revoke_sessions(session, user.id)
+    audit('logout', user_id=user.id)
