@@ -37,6 +37,10 @@ class UserUpdate(BaseModel):
     current_password: str | None = None
 
 
+class UserDelete(BaseModel):
+    current_password: str
+
+
 class UserRoleUpdate(BaseModel):
     role: UserRole
 

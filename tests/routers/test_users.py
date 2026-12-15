@@ -139,11 +139,20 @@ def test_update_integrity_error(client, user, token, faker):
     }
 
 
-def test_delete_user(client, user, token):
-    response = client.delete(
-        f'/v1/users/{user.id}',
+def delete_with_password(client, user_id, token, current_password):
+    return client.request(
+        'DELETE',
+        f'/v1/users/{user_id}',
         headers={'Authorization': f'Bearer {token}'},
+        json={'current_password': current_password},
     )
+
+
+def test_delete_user(client, user, token):
+    response = delete_with_password(
+        client, user.id, token, user.clean_password
+    )
+
     assert response.status_code == HTTPStatus.OK
     assert response.json() == {'message': 'User deleted'}
 
@@ -235,9 +244,8 @@ def test_sysadmin_can_delete_another_user(client, sysadmin_token, user):
 def test_delete_last_sysadmin_returns_conflict(
     client, sysadmin, sysadmin_token
 ):
-    response = client.delete(
-        f'/v1/users/{sysadmin.id}',
-        headers={'Authorization': f'Bearer {sysadmin_token}'},
+    response = delete_with_password(
+        client, sysadmin.id, sysadmin_token, sysadmin.clean_password
     )
 
     assert response.status_code == HTTPStatus.CONFLICT
@@ -564,3 +572,44 @@ def test_total_counts_every_user_not_just_the_page(
     assert len(body['users']) == 2  # noqa: PLR2004
     assert body['total'] == len(users) + 1
     assert (body['offset'], body['limit']) == (1, 2)
+
+
+def test_delete_own_account_without_password_is_forbidden(
+    client, user, token, session
+):
+    response = client.delete(
+        f'/v1/users/{user.id}', headers={'Authorization': f'Bearer {token}'}
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json() == {
+        'detail': 'Current password is missing or incorrect'
+    }
+
+
+def test_delete_own_account_with_wrong_password_keeps_it(
+    client, user, token, faker
+):
+    response = delete_with_password(client, user.id, token, faker.password())
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert (
+        client.get(
+            f'/v1/users/{user.id}',
+            headers={'Authorization': f'Bearer {token}'},
+        ).status_code
+        == HTTPStatus.OK
+    )
+
+
+def test_delete_own_account_has_the_strict_rate_limit(
+    client, user, token, faker
+):
+    allowed = int(settings.ACCOUNT_CHANGE_RATE_LIMIT.split('/')[0])
+
+    for _ in range(allowed):
+        delete_with_password(client, user.id, token, faker.password())
+
+    response = delete_with_password(client, user.id, token, faker.password())
+
+    assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
