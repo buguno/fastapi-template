@@ -269,3 +269,56 @@ def test_rate_limit_counts_per_client_not_per_email(client, user):
     response = attempt_login(client, user.email, user.clean_password)
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_logout_revokes_every_session_of_the_user(client, user):
+    first = login(client, user)
+    second = login(client, user)
+
+    response = client.post(
+        '/v1/auth/logout',
+        headers={'Authorization': f'Bearer {first["access_token"]}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {'message': 'Logged out'}
+    for tokens in (first, second):
+        assert (
+            client.get(
+                f'/v1/users/{user.id}',
+                headers={'Authorization': f'Bearer {tokens["access_token"]}'},
+            ).status_code
+            == HTTPStatus.UNAUTHORIZED
+        )
+        assert (
+            client.post(
+                '/v1/auth/refresh',
+                headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
+            ).status_code
+            == HTTPStatus.UNAUTHORIZED
+        )
+
+
+def test_logout_needs_an_access_token(client, user):
+    tokens = login(client, user)
+
+    assert (
+        client.post('/v1/auth/logout').status_code == HTTPStatus.UNAUTHORIZED
+    )
+    assert (
+        client.post(
+            '/v1/auth/logout',
+            headers={'Authorization': f'Bearer {tokens["refresh_token"]}'},
+        ).status_code
+        == HTTPStatus.UNAUTHORIZED
+    )
+
+
+def test_user_can_log_in_again_after_logout(client, user):
+    tokens = login(client, user)
+    client.post(
+        '/v1/auth/logout',
+        headers={'Authorization': f'Bearer {tokens["access_token"]}'},
+    )
+
+    assert login(client, user)['access_token']

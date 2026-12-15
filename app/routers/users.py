@@ -9,6 +9,7 @@ from app.rate_limit import limiter
 from app.schemas.filters import FilterPage
 from app.schemas.message import Message
 from app.schemas.user import (
+    UserDelete,
     UserList,
     UserPublic,
     UserReplace,
@@ -85,12 +86,20 @@ async def patch_user(
 
 
 @router.delete('/{user_id}', response_model=Message)
+@limiter.limit(settings.ACCOUNT_CHANGE_RATE_LIMIT)
 async def delete_user(
+    request: Request,
     user_id: int,
     session: DbSession,
     current_user: CurrentUser,
+    data: UserDelete | None = None,
 ):
-    await user_service.delete_user(session, user_id, current_user)
+    await user_service.delete_user(
+        session,
+        user_id,
+        current_user,
+        data.current_password if data else None,
+    )
     return {'message': 'User deleted'}
 
 

@@ -50,6 +50,16 @@ def audit(event: str, *, level: int = logging.INFO, **fields: object) -> None:
     audit_logger.log(level, '%s', f'{event} {details}'.rstrip())
 
 
+def printable(value: str) -> str:
+    """Escape what could start a new log line.
+
+    The server percent-decodes the path, so a client can put a newline in it
+    and forge an audit entry. `unicode_escape` turns every control character
+    into a visible `\\n`-style sequence and leaves ordinary text alone.
+    """
+    return value.encode('unicode_escape').decode('ascii')
+
+
 def access_level(status: int) -> int:
     """Pick the log level from the outcome, so a filter on WARNING or ERROR
     finds failed requests instead of seeing every line as INFO."""
@@ -119,8 +129,8 @@ class RequestContextMiddleware:
             access_logger.log(
                 access_level(status),
                 '%s %s %s %.1fms',
-                scope['method'],
-                scope['path'],
+                printable(scope['method']),
+                printable(scope['path']),
                 status,
                 elapsed_ms,
             )

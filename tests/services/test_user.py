@@ -144,14 +144,18 @@ def test_can_manage_rules(user, other_user, sysadmin):
 @pytest.mark.asyncio
 async def test_delete_last_sysadmin_is_blocked(session, sysadmin):
     with pytest.raises(CannotDeleteLastSysadmin):
-        await user_service.delete_user(session, sysadmin.id, sysadmin)
+        await user_service.delete_user(
+            session, sysadmin.id, sysadmin, sysadmin.clean_password
+        )
 
 
 @pytest.mark.asyncio
 async def test_sysadmin_can_delete_itself_when_another_exists(
     session, sysadmin, other_sysadmin
 ):
-    await user_service.delete_user(session, sysadmin.id, sysadmin)
+    await user_service.delete_user(
+        session, sysadmin.id, sysadmin, sysadmin.clean_password
+    )
 
     assert await session.get(User, sysadmin.id) is None
 
@@ -322,3 +326,18 @@ async def test_concurrent_demotions_keep_one_sysadmin(
     )
     assert sorted(results) == ['blocked', 'demoted']
     assert len(remaining.all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_own_account_needs_the_current_password(session, user):
+    with pytest.raises(IncorrectPassword):
+        await user_service.delete_user(session, user.id, user)
+
+
+@pytest.mark.asyncio
+async def test_sysadmin_deletes_another_user_without_a_password(
+    session, sysadmin, user
+):
+    await user_service.delete_user(session, user.id, sysadmin)
+
+    assert await session.get(User, user.id) is None

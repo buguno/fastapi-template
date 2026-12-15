@@ -1,4 +1,4 @@
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from app.policies.user import (
 from app.schemas.filters import FilterPage
 from app.schemas.user import UserReplace, UserSchema, UserUpdate
 from app.security import get_password_hash_async, verify_password_async
+from app.services.auth import revoke_sessions
 
 
 async def _apply_changes(
@@ -46,11 +47,7 @@ async def _apply_changes(
         new_password, db_user.password
     ):
         changes['password'] = await get_password_hash_async(new_password)
-        await session.execute(
-            update(User)
-            .where(User.id == user_id)
-            .values(token_version=User.token_version + 1)
-        )
+        await revoke_sessions(session, user_id)
 
     try:
         for field, value in changes.items():
@@ -146,7 +143,10 @@ async def patch_user(
 
 
 async def delete_user(
-    session: AsyncSession, user_id: int, current_user: User
+    session: AsyncSession,
+    user_id: int,
+    current_user: User,
+    current_password: str | None = None,
 ) -> None:
     ensure_can_manage(current_user, user_id)
 
@@ -155,6 +155,7 @@ async def delete_user(
     if not db_user:
         raise UserNotFound()
 
+    await ensure_password_confirmed(current_user, db_user, current_password)
     await ensure_can_delete(session, current_user, db_user)
 
     await session.delete(db_user)
