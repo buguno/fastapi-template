@@ -16,6 +16,7 @@ from app.observability import (
     SecurityHeadersMiddleware,
     audit,
     configure_logging,
+    printable,
     request_id_var,
 )
 from app.settings import Settings
@@ -369,3 +370,27 @@ def test_request_id_filter_stamps_the_current_id_on_the_record():
         request_id_var.reset(token)
 
     assert record.__dict__['request_id'] == 'trace-1234.ab'
+
+
+def test_control_characters_in_the_path_cannot_forge_log_lines(client, logs):
+    forged = 'x%0A2026-01-01 INFO request_id=abc app.audit login.succeeded'
+
+    client.get(f'/{forged}')
+
+    message = next(
+        r.getMessage() for r in logs.records if r.name == 'app.access'
+    )
+    assert '\n' not in message
+    assert '\\n2026-01-01' in message
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        ('/health', '/health'),
+        ('/a\nb', '/a\\nb'),
+        ('/a\r\x1b[2J', '/a\\r\\x1b[2J'),
+    ],
+)
+def test_printable_escapes_control_characters(raw, expected):
+    assert printable(raw) == expected
