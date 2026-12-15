@@ -20,6 +20,7 @@ Everything in this repository is meant to be copied, renamed and extended.
 - [Database and migrations](#database-and-migrations)
 - [Sysadmin seed](#sysadmin-seed)
 - [Email](#email)
+- [Docker image](#docker-image)
 - [Production checklist](#production-checklist)
 - [Testing](#testing)
 - [Tooling and configuration](#tooling-and-configuration)
@@ -119,7 +120,7 @@ poetry run alembic upgrade head
 poetry serve
 ```
 
-`compose.yaml` runs `postgres:16` with a named volume (`pgdata`), so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. If port `5432` is already in use on your machine, change the left side of `ports` in `compose.yaml` and the port in `DATABASE_URL`.
+`compose.yaml` runs `postgres:16` with a named volume (`pgdata`), so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. The port is published on `127.0.0.1` only, so the database is reachable from your machine but not from the local network (the credentials in `.env.example` are public). If port `5432` is already in use, change the middle number of `ports` (`127.0.0.1:<new>:5432`) and the port in `DATABASE_URL`.
 
 The API is then available at `http://127.0.0.1:8000`, with interactive docs at `/docs` and `/redoc` **when `ENVIRONMENT=development`**. `.env.example` ships with `ENVIRONMENT=production` and placeholder secrets, which the app refuses to start with, so edit the copy before the first run.
 
@@ -140,7 +141,7 @@ Settings are loaded by `app/settings.py` through pydantic-settings, which reads 
 | Variable | Required | Example | Purpose |
 | --- | --- | --- | --- |
 | `ENVIRONMENT` | No (defaults to `production`) | `production` | `development` or `production`. Anything else stops the app at startup. Docs (`/docs`, `/redoc`) are exposed **only** with `development`, so a missing variable fails closed |
-| `DATABASE_URL` | **Yes** | `postgresql+psycopg://user:pass@localhost:5432/app_db` | Async SQLAlchemy connection URL |
+| `DATABASE_URL` | **Yes** | `postgresql+psycopg://user:pass@127.0.0.1:5432/app_db` | Async SQLAlchemy connection URL. Use `127.0.0.1`, not `localhost`, against the compose database: it publishes the port on IPv4 only, and `localhost` can resolve to `::1` first |
 | `SECRET_KEY` | **Yes** | 64-char hex string | Signs and verifies JWTs. At least 32 characters, or the app refuses to start |
 | `ALGORITHM` | **Yes** | `HS256` | JWT signing algorithm: `HS256`, `HS384` or `HS512` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | **Yes** | `30` | Access token lifetime |
@@ -691,6 +692,27 @@ open('/tmp/welcome_preview.html', 'w').write(html)
 
 ---
 
+## Docker image
+
+The `Dockerfile` builds the application, not the database (`compose.yaml` only starts PostgreSQL).
+
+```bash
+docker build -t fastapi-template .
+docker run --rm -p 8000:8000 --env-file .env fastapi-template
+```
+
+- **Two stages.** The first installs the locked dependencies with Poetry (`--only main`, no dev tools) into a `.venv`; the second copies that venv, `app/`, `migrations/` and `alembic.ini` onto a clean `python:3.14-slim`. Poetry and the build cache never reach the final image. The venv is built at the same path it runs from (`/app/.venv`), because its scripts hardcode it.
+- **Non-root.** The process runs as the system user `monty` (uid `10001`).
+- **Health check.** The image checks `/health` every 30 seconds, so `docker ps` shows `healthy` or `unhealthy`.
+- **`.dockerignore`** keeps `.env`, `.git`, tests and local caches out of the build context. The `.env` file is passed at run time, never baked into the image.
+- **Configuration is run-time only.** `WEB_CONCURRENCY` sets the number of Uvicorn workers (default 1) and `FORWARDED_ALLOW_IPS` sets which proxies are trusted for `X-Forwarded-For`. The default trusts only `127.0.0.1`, so behind a load balancer set it to the balancer's address; with the rate limit this decides whether every client shares one counter. With more than one worker also set `RATE_LIMIT_STORAGE_URI` to Redis.
+- **Migrations are a separate step**, not part of the container start, so several replicas do not race each other: `docker run --rm --env-file .env fastapi-template alembic upgrade head`.
+- **`DATABASE_URL` inside a container** cannot use `localhost`, which is the container itself. Put both on one Docker network and use the database's service name as the host.
+
+I built the image and ran it against the compose database (migrations, `/health`, login, two workers, the health check turning `healthy`), but only on one machine and one architecture. The build is not part of CI yet.
+
+---
+
 ## Production checklist
 
 - **`ENVIRONMENT=production`**, with a real `SECRET_KEY` (at least 32 random characters) and a real `SYSADMIN_PASSWORD`. The app refuses the `change-me` placeholders.
@@ -855,6 +877,19 @@ quote-style = 'single'
 
 Rule sets: `I` (import sorting), `F` (pyflakes), `E`/`W` (pycodestyle), `PL` (pylint), `PT` (pytest style), `FAST` (FastAPI-specific).
 
+### pre-commit
+
+`.pre-commit-config.yaml` runs the same checks as CI before the code leaves your machine, so a problem is found at `git commit` instead of in the pull request. Install the hooks once:
+
+```bash
+poetry run pre-commit install
+```
+
+- **On commit:** whitespace and end-of-file fixes, TOML and YAML syntax, merge-conflict markers, private keys, a secret scan (`gitleaks`), `ruff check --fix`, `ruff format` and `typos`. The Ruff and typos hooks run through `poetry run`, so they use the project's own versions.
+- **On push:** `pyright`, which is too slow to run on every commit.
+- `migrations/` and `poetry.lock` are excluded: Alembic and Poetry write those in their own style, and `--force-exclude` makes Ruff respect the exclusion even when pre-commit passes the file names explicitly.
+- Run everything on demand with `poetry run pre-commit run --all-files`. The first run downloads the hook repositories, so it needs network access.
+
 ### Pyright
 
 ```toml
@@ -898,7 +933,7 @@ poetry install
 
 ### Dependabot
 
-`.github/dependabot.yml` checks pip dependencies weekly, in the `America/Sao_Paulo` timezone.
+`.github/dependabot.yml` checks three ecosystems weekly, in the `America/Sao_Paulo` timezone: `pip` (Python dependencies), `github-actions` (the actions used by the CI workflow) and `docker-compose` (the `postgres` image in `compose.yaml`). `postgres:16` is also pinned in `tests/conftest.py` (the test container) and in the CI workflow (the service container). Dependabot does not read either, so bump all three together when the major version changes.
 
 ---
 
@@ -969,7 +1004,7 @@ Why literals:
 - **Dependabot and fork PRs cannot read repository secrets.** With a required check, a workflow that depends on `secrets.*` would fail on every Dependabot PR and make it impossible to merge.
 - `${{ vars.X }}` is also risky: every settings field without a default is required, so an unset repository variable expands to an **empty string**, and `ACCESS_TOKEN_EXPIRE_MINUTES=''` raises a `ValidationError` at import.
 
-Two possible improvements: cache the Poetry virtualenv, and add a CI-specific task that skips the `coverage html` step (nothing consumes the HTML report on a runner).
+**Caching.** `actions/setup-python` with `cache: poetry` stores the Poetry virtualenv, keyed by `poetry.lock`, so `poetry install` only downloads what changed. Poetry has to be installed *before* that step, because it is Poetry that tells `setup-python` where the cache lives. A second `actions/cache` step keeps `~/.cache/pyright-python`, where the `pyright` package puts the Node runtime it downloads on first use. Both caches are keyed by `poetry.lock`, so a dependency change rebuilds them. One possible improvement is left: a CI-specific task that skips the `coverage html` step, since nothing consumes the HTML report on a runner.
 
 ---
 
@@ -1025,7 +1060,6 @@ Single quotes, 79-column lines, `HTTPStatus` constants instead of raw integers.
 - **No logout.** The client discards its tokens, but a stateless JWT stays valid until it expires. Real revocation needs the server: `POST /v1/auth/logout` that bumps `token_version` (every device, cheap) or a `jti` denylist (one session, needs storage).
 - **No email verification**, so anyone can register an address that is not theirs, and a signup that works still reveals that a name was free.
 - **No absolute session limit.** `/v1/auth/refresh` returns a new pair each time, so an active client never has to log in again.
-- **No application `Dockerfile`.** `compose.yaml` only starts PostgreSQL.
 - **Rate-limit counters live in one process** unless you point `RATE_LIMIT_STORAGE_URI` at Redis.
 
 **`package-mode = false`.** This is an application, not a distributable library, so Poetry does not try to install the project itself. Without it, `poetry install` fails with `No file/folder found for package fastapi-template`, since the code lives in `app/` rather than `fastapi_template/`.
