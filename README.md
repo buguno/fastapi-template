@@ -71,7 +71,7 @@ Everything in this repository is meant to be copied, renamed and extended.
 | Spell check | typos |
 | Tests | pytest, pytest-asyncio, pytest-cov, pytest-random-order |
 | Test data | Faker, factory-boy, freezegun |
-| Test database | Testcontainers (PostgreSQL 16) |
+| Test database | Testcontainers (PostgreSQL 19) |
 
 `greenlet` is declared as a direct dependency on purpose — see [Known trade-offs](#known-trade-offs).
 
@@ -120,7 +120,9 @@ poetry run alembic upgrade head
 poetry serve
 ```
 
-`compose.yaml` runs `postgres:16` with a named volume (`pgdata`), so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. The port is published on `127.0.0.1` only, so the database is reachable from your machine but not from the local network (the credentials in `.env.example` are public). If port `5432` is already in use, change the middle number of `ports` (`127.0.0.1:<new>:5432`) and the port in `DATABASE_URL`.
+`compose.yaml` runs `postgres:19` with a named volume (`pgdata`) mounted at `/var/lib/postgresql`, so data survives restarts. `docker compose down` keeps it; `docker compose down -v` wipes it. The port is published on `127.0.0.1` only, so the database is reachable from your machine but not from the local network (the credentials in `.env.example` are public). If port `5432` is already in use, change the middle number of `ports` (`127.0.0.1:<new>:5432`) and the port in `DATABASE_URL`.
+
+**Upgrading the local database to a new PostgreSQL major version.** Dependabot proposes new `postgres` tags for `compose.yaml`, and a major version cannot read the data directory of the previous one. From PostgreSQL 18 the image also keeps its data in `/var/lib/postgresql/<major>/docker` and **refuses to start when `/var/lib/postgresql/data` is mounted**, which is why the volume is mounted one level up. If you have data from an older compose file that you want to keep, dump it first (`docker compose exec db pg_dump -U app_user pg_db > backup.sql`), then `docker compose down -v`, start the new version and restore (`docker compose exec -T db psql -U app_user pg_db < backup.sql`). If the data is disposable, `docker compose down -v` is enough.
 
 The API is then available at `http://127.0.0.1:8000`, with interactive docs at `/docs` and `/redoc` **when `ENVIRONMENT=development`**. `.env.example` ships with `ENVIRONMENT=production` and placeholder secrets, which the app refuses to start with, so edit the copy before the first run.
 
@@ -736,14 +738,14 @@ poetry run pytest tests/routers -v       # a subset
 poetry run pytest --cov-report=term-missing   # show uncovered lines
 ```
 
-**Docker must be running.** Almost every test depends on the `session` fixture, which needs a container. Without the daemon you get `docker.errors.DockerException` at setup, not a helpful message. The first run also pulls the `postgres:16` image.
+**Docker must be running.** Almost every test depends on the `session` fixture, which needs a container. Without the daemon you get `docker.errors.DockerException` at setup, not a helpful message. The first run also pulls the `postgres:19` image.
 
 ### How the database fixtures work
 
 ```python
 @pytest.fixture(scope='session')
 def engine():
-    with PostgresContainer('postgres:16', driver='psycopg') as postgres:
+    with PostgresContainer('postgres:19', driver='psycopg') as postgres:
         yield create_async_engine(postgres.get_connection_url())
 
 
@@ -934,13 +936,13 @@ poetry install
 
 ### Dependabot
 
-`.github/dependabot.yml` checks three ecosystems weekly, in the `America/Sao_Paulo` timezone: `pip` (Python dependencies), `github-actions` (the actions used by the CI workflow) and `docker-compose` (the `postgres` image in `compose.yaml`). `postgres:16` is also pinned in `tests/conftest.py` (the test container) and in the CI workflow (the service container). Dependabot does not read either, so bump all three together when the major version changes.
+`.github/dependabot.yml` checks three ecosystems weekly, in the `America/Sao_Paulo` timezone: `pip` (Python dependencies), `github-actions` (the actions used by the CI workflow) and `docker-compose` (the `postgres` image in `compose.yaml`). `postgres:19` is also pinned in `tests/conftest.py` (the test container) and in the CI workflow (the service container). Dependabot does not read either, so bump all three together when the major version changes.
 
 ---
 
 ## Continuous integration
 
-`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test` (lint, type check, tests). A Postgres 16 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
+`.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test` (lint, type check, tests). A Postgres 19 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
 
 `poetry test` includes Pyright, which downloads Node the first time it runs, so the first CI run needs outbound network access.
 
