@@ -29,14 +29,14 @@ def test_create_user(client, faker):
 
 
 def test_read_users_without_credentials(client):
-    response = client.get('/v1/users/')
+    response = client.get('/v1/users')
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
 def test_read_users_as_regular_user_is_forbidden(client, token):
     response = client.get(
-        '/v1/users/', headers={'Authorization': f'Bearer {token}'}
+        '/v1/users', headers={'Authorization': f'Bearer {token}'}
     )
 
     assert response.status_code == HTTPStatus.FORBIDDEN
@@ -45,7 +45,7 @@ def test_read_users_as_regular_user_is_forbidden(client, token):
 
 def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
     response = client.get(
-        '/v1/users/', headers={'Authorization': f'Bearer {sysadmin_token}'}
+        '/v1/users', headers={'Authorization': f'Bearer {sysadmin_token}'}
     )
 
     assert response.status_code == HTTPStatus.OK
@@ -62,7 +62,7 @@ def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
 
 def test_read_users_with_pagination(client, sysadmin_token, users):
     response = client.get(
-        '/v1/users/?offset=1&limit=2',
+        '/v1/users?offset=1&limit=2',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -77,7 +77,7 @@ def test_read_users_with_pagination(client, sysadmin_token, users):
 )
 def test_read_users_with_invalid_pagination(client, sysadmin_token, query):
     response = client.get(
-        f'/v1/users/?{query}',
+        f'/v1/users?{query}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -140,11 +140,12 @@ def test_update_integrity_error(client, user, token, faker):
 
 
 def delete_with_password(client, user_id, token, current_password):
-    return client.request(
-        'DELETE',
+    return client.delete(
         f'/v1/users/{user_id}',
-        headers={'Authorization': f'Bearer {token}'},
-        json={'current_password': current_password},
+        headers={
+            'Authorization': f'Bearer {token}',
+            'X-Current-Password': current_password,
+        },
     )
 
 
@@ -564,7 +565,7 @@ def test_total_counts_every_user_not_just_the_page(
     client, sysadmin_token, users
 ):
     response = client.get(
-        '/v1/users/?offset=1&limit=2',
+        '/v1/users?offset=1&limit=2',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
@@ -613,3 +614,108 @@ def test_delete_own_account_has_the_strict_rate_limit(
     response = delete_with_password(client, user.id, token, faker.password())
 
     assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_delete_sends_no_body(client, user, token):
+    response = delete_with_password(
+        client, user.id, token, user.clean_password
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.request.content == b''
+
+
+def test_delete_ignores_a_password_sent_in_the_body(client, user, token):
+    response = client.request(
+        'DELETE',
+        f'/v1/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'current_password': user.clean_password},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_read_me(client, user, token):
+    response = client.get(
+        '/v1/users/me', headers={'Authorization': f'Bearer {token}'}
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == UserPublic.model_validate(user).model_dump()
+
+
+def test_read_me_as_sysadmin_shows_the_role(client, sysadmin_token):
+    response = client.get(
+        '/v1/users/me', headers={'Authorization': f'Bearer {sysadmin_token}'}
+    )
+
+    assert response.json()['role'] == 'SYSADMIN'
+
+
+def test_read_me_without_credentials(client):
+    assert client.get('/v1/users/me').status_code == HTTPStatus.UNAUTHORIZED
+
+
+def test_collection_routes_answer_without_a_trailing_slash(
+    client, sysadmin_token, faker
+):
+    headers = {'Authorization': f'Bearer {sysadmin_token}'}
+    client.follow_redirects = False
+
+    listed = client.get('/v1/users', headers=headers)
+    created = client.post(
+        '/v1/users',
+        json={
+            'username': faker.user_name(),
+            'email': faker.email(),
+            'password': faker.password(),
+        },
+    )
+
+    assert listed.status_code == HTTPStatus.OK
+    assert created.status_code == HTTPStatus.CREATED
+
+
+def test_the_slash_form_redirects_to_the_canonical_path(client):
+    client.follow_redirects = False
+
+    response = client.get('/v1/users/')
+
+    assert response.status_code == HTTPStatus.TEMPORARY_REDIRECT
+    assert response.headers['location'].endswith('/v1/users')
+
+
+def test_schema_lists_the_collection_route_without_a_slash(client):
+    paths = client.get('/openapi.json').json()['paths']
+
+    assert '/v1/users' in paths
+    assert '/v1/users/me' in paths
+
+
+@pytest.mark.parametrize('schema', ['UserReplace', 'UserUpdate'])
+def test_openapi_explains_when_current_password_is_needed(client, schema):
+    properties = client.get('/openapi.json').json()['components']['schemas'][
+        schema
+    ]['properties']
+
+    assert 'Required to change your own password' in str(
+        properties['current_password']
+    )
+
+
+def test_openapi_explains_when_the_delete_header_is_needed(client):
+    operation = client.get('/openapi.json').json()['paths'][
+        '/v1/users/{user_id}'
+    ]['delete']
+    password_header = next(
+        parameter
+        for parameter in operation['parameters']
+        if parameter['name'] == 'X-Current-Password'
+    )
+
+    assert password_header['in'] == 'header'
+    assert (
+        'Required to delete your own account' in password_header['description']
+    )
+    assert password_header.get('required', False) is False
