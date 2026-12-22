@@ -25,13 +25,15 @@ def bearer(token):
 
 
 def test_create_token_sets_fixed_claims():
-    token = create_token(7, 3, TokenType.ACCESS)
+    user_id = 7
+    token_version = 3
+    token = create_token(user_id, token_version, TokenType.ACCESS)
 
     decoded = decode(token, settings.SECRET_KEY, algorithms=['HS256'])
 
-    assert decoded['sub'] == '7'
+    assert decoded['sub'] == str(user_id)
     assert decoded['type'] == 'access'
-    assert decoded['ver'] == 3  # noqa: PLR2004
+    assert decoded['ver'] == token_version
     assert {'iat', 'exp'} <= decoded.keys()
 
 

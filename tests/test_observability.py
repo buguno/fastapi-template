@@ -11,6 +11,7 @@ from starlette.routing import Route
 
 from app.main import add_cors
 from app.observability import (
+    VALID_REQUEST_ID,
     RequestContextMiddleware,
     RequestIdFilter,
     SecurityHeadersMiddleware,
@@ -43,7 +44,7 @@ def logs(caplog):
 def test_every_response_carries_a_request_id(client):
     response = client.get('/health')
 
-    assert len(response.headers['X-Request-ID']) >= 8  # noqa: PLR2004
+    assert VALID_REQUEST_ID.match(response.headers['X-Request-ID'])
 
 
 def test_a_valid_incoming_request_id_is_kept(client):
@@ -240,6 +241,26 @@ def test_cors_allows_only_the_listed_origins():
     )
     assert 'access-control-allow-origin' not in denied.headers
     assert 'access-control-allow-credentials' not in allowed.headers
+
+
+def test_cors_preflight_allows_the_delete_password_header():
+    app = FastAPI()
+    add_cors(app, ['https://app.example.com'])
+
+    response = TestClient(app).options(
+        '/ping',
+        headers={
+            'Origin': 'https://app.example.com',
+            'Access-Control-Request-Method': 'DELETE',
+            'Access-Control-Request-Headers': 'X-Current-Password',
+        },
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert (
+        'x-current-password'
+        in response.headers['access-control-allow-headers'].lower()
+    )
 
 
 def test_cors_origins_must_be_http_origins(monkeypatch):

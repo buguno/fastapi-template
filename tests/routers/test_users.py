@@ -61,15 +61,17 @@ def test_read_users_as_sysadmin(client, sysadmin, sysadmin_token, user):
 
 
 def test_read_users_with_pagination(client, sysadmin_token, users):
+    offset, limit = 1, 2
+
     response = client.get(
-        '/v1/users?offset=1&limit=2',
+        f'/v1/users?offset={offset}&limit={limit}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
     assert response.status_code == HTTPStatus.OK
     ids = [item['id'] for item in response.json()['users']]
     assert ids == sorted(ids)
-    assert len(ids) == 2  # noqa: PLR2004
+    assert len(ids) == limit
 
 
 @pytest.mark.parametrize(
@@ -564,15 +566,17 @@ def test_demote_then_delete_another_sysadmin(
 def test_total_counts_every_user_not_just_the_page(
     client, sysadmin_token, users
 ):
+    offset, limit = 1, 2
+
     response = client.get(
-        '/v1/users?offset=1&limit=2',
+        f'/v1/users?offset={offset}&limit={limit}',
         headers={'Authorization': f'Bearer {sysadmin_token}'},
     )
 
     body = response.json()
-    assert len(body['users']) == 2  # noqa: PLR2004
+    assert len(body['users']) == limit
     assert body['total'] == len(users) + 1
-    assert (body['offset'], body['limit']) == (1, 2)
+    assert (body['offset'], body['limit']) == (offset, limit)
 
 
 def test_delete_own_account_without_password_is_forbidden(
