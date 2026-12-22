@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: "weekly"
       timezone: "America/Sao_Paulo"
+    groups:
+      python-minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
