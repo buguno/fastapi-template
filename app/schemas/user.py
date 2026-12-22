@@ -5,6 +5,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     EmailStr,
+    Field,
     StringConstraints,
 )
 
@@ -18,6 +19,15 @@ NormalizedUsername = Annotated[
     ),
 ]
 Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+CurrentPassword = Annotated[
+    str | None,
+    Field(
+        description=(
+            'Required to change your own password or email. Not needed for '
+            'other fields, or when a sysadmin changes another user.'
+        )
+    ),
+]
 
 
 class UserSchema(BaseModel):
@@ -27,18 +37,14 @@ class UserSchema(BaseModel):
 
 
 class UserReplace(UserSchema):
-    current_password: str | None = None
+    current_password: CurrentPassword = None
 
 
 class UserUpdate(BaseModel):
     username: NormalizedUsername | None = None
     email: NormalizedEmail | None = None
     password: Password | None = None
-    current_password: str | None = None
-
-
-class UserDelete(BaseModel):
-    current_password: str
+    current_password: CurrentPassword = None
 
 
 class UserRoleUpdate(BaseModel):
