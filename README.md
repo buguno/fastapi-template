@@ -238,8 +238,10 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 ```bash
 .
 ├── .github/
-│   ├── dependabot.yml          # Weekly pip dependency updates
-│   └── workflows/ci.yaml       # CI on pull requests: migrations check + lint + tests
+│   ├── dependabot.yml          # Weekly updates: pip (minor and patch grouped), github-actions, docker-compose
+│   └── workflows/
+│       ├── ci.yaml             # On pull requests: tests (migrations check, lint, types) and the docker job
+│       └── coverage-badge.yaml # On master: measures coverage and publishes the badge file
 ├── app/
 │   ├── main.py                 # App wiring: /v1 routers, middleware, CORS, error handlers
 │   ├── settings.py             # Pydantic settings loaded from .env
@@ -292,8 +294,12 @@ The coverage HTML report lands in `htmlcov/` (gitignored); open `htmlcov/index.h
 │   ├── routers/                # HTTP-level tests
 │   └── services/               # Unit tests for business rules
 ├── compose.yaml                # Local PostgreSQL for development
+├── Dockerfile                  # Multi-stage, non-root image of the application
+├── .dockerignore
 ├── .editorconfig
 ├── .env.example
+├── .pre-commit-config.yaml     # Hooks: whitespace, secrets, ruff, typos; pyright on push
+├── SECURITY.md                 # How to report a vulnerability privately
 ├── alembic.ini
 └── pyproject.toml
 ```
@@ -1070,13 +1076,12 @@ EOF
 
 ### CI environment variables
 
-The CI needs **no repository secrets or variables**. Every value is a literal in the workflow:
+The CI needs **no repository secrets or variables**. Every value is a literal in the workflow, except `SECRET_KEY`, which a step generates on each run with `openssl rand -hex 32` and writes to `$GITHUB_ENV` (a literal key is flagged by secret scanners such as gitleaks and GitGuardian):
 
 ```yaml
 env:
   ENVIRONMENT: development
   DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci
-  SECRET_KEY: ci-secret-key-with-at-least-32-characters
   ALGORITHM: HS256
   ACCESS_TOKEN_EXPIRE_MINUTES: '30'
   SYSADMIN_USERNAME: sysadmin
