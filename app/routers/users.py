@@ -1,7 +1,7 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 
 from app.database import DbSession
 from app.dependencies import CurrentUser
@@ -9,7 +9,6 @@ from app.rate_limit import limiter
 from app.schemas.filters import FilterPage
 from app.schemas.message import Message
 from app.schemas.user import (
-    UserDelete,
     UserList,
     UserPublic,
     UserReplace,
@@ -23,14 +22,14 @@ from app.settings import settings
 router = APIRouter(prefix='/users', tags=['users'])
 
 
-@router.post('/', status_code=HTTPStatus.CREATED, response_model=UserPublic)
+@router.post('', status_code=HTTPStatus.CREATED, response_model=UserPublic)
 @limiter.limit(settings.SIGNUP_RATE_LIMIT)
 async def create_user(request: Request, data: UserSchema, session: DbSession):
     new_user = await user_service.create_user(session, data)
     return new_user
 
 
-@router.get('/', response_model=UserList)
+@router.get('', response_model=UserList)
 async def read_users(
     session: DbSession,
     current_user: CurrentUser,
@@ -46,6 +45,11 @@ async def read_users(
         'offset': filters.offset,
         'limit': filters.limit,
     }
+
+
+@router.get('/me', response_model=UserPublic)
+async def read_me(current_user: CurrentUser):
+    return current_user
 
 
 @router.get('/{user_id}', response_model=UserPublic)
@@ -92,13 +96,19 @@ async def delete_user(
     user_id: int,
     session: DbSession,
     current_user: CurrentUser,
-    data: UserDelete | None = None,
+    current_password: Annotated[
+        str | None,
+        Header(
+            alias='X-Current-Password',
+            description=(
+                'Required to delete your own account. Not needed when a '
+                'sysadmin deletes another user.'
+            ),
+        ),
+    ] = None,
 ):
     await user_service.delete_user(
-        session,
-        user_id,
-        current_user,
-        data.current_password if data else None,
+        session, user_id, current_user, current_password
     )
     return {'message': 'User deleted'}
 
