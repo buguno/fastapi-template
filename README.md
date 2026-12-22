@@ -421,13 +421,14 @@ One consequence: `Annotated` parameters have no default value, so they must come
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | Liveness plus database ping (bounded by `HEALTH_CHECK_TIMEOUT_SECONDS`); `503` if the database is unreachable. Not versioned and not rate limited |
-| `POST` | `/v1/users/` | — | Create a user |
-| `GET` | `/v1/users/` | Bearer (SYSADMIN) | List users (paginated, ordered by id) with `total`, `offset` and `limit`. Regular users get `403`, because the list exposes every email |
+| `POST` | `/v1/users` | — | Create a user |
+| `GET` | `/v1/users` | Bearer (SYSADMIN) | List users (paginated, ordered by id) with `total`, `offset` and `limit`. Regular users get `403`, because the list exposes every email |
+| `GET` | `/v1/users/me` | Bearer | The logged-in user: `id`, `username`, `email` and `role`. Use it instead of decoding the JWT |
 | `GET` | `/v1/users/{user_id}` | Bearer | Read your own user (SYSADMIN: any user) |
 | `PUT` | `/v1/users/{user_id}` | Bearer | Replace your own user (SYSADMIN: any user). Changing the password or email of your own account needs `current_password` |
 | `PATCH` | `/v1/users/{user_id}` | Bearer | Partial update; all fields optional (SYSADMIN: any user). Same `current_password` rule |
 | `PUT` | `/v1/users/{user_id}/role` | Bearer (SYSADMIN) | Change a user's role. The last sysadmin cannot be demoted (`409`) |
-| `DELETE` | `/v1/users/{user_id}` | Bearer | Delete your own user (the JSON body `{"current_password": "..."}` is required), or any regular user as SYSADMIN (no body). A sysadmin can delete only itself, never another sysadmin (demote first), and never the last one (`409`) |
+| `DELETE` | `/v1/users/{user_id}` | Bearer | Delete your own user (send the password in the `X-Current-Password` header; the request has no body), or any regular user as SYSADMIN (no header). A sysadmin can delete only itself, never another sysadmin (demote first), and never the last one (`409`) |
 | `POST` | `/v1/auth/token` | — | Log in, returns an access token and a refresh token |
 | `POST` | `/v1/auth/refresh` | Bearer (refresh token) | Exchange a refresh token for a new access and refresh token |
 | `POST` | `/v1/auth/logout` | Bearer (access token) | End every session of the user, on every device: it bumps `token_version`, so all access and refresh tokens issued before stop working |
@@ -453,6 +454,11 @@ curl -X PATCH http://127.0.0.1:8000/v1/users/1 \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"password": "a-new-password", "current_password": "secret"}'
+
+# Delete your own account: the password goes in a header, not in a body
+curl -X DELETE http://127.0.0.1:8000/v1/users/1 \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "X-Current-Password: secret"
 ```
 
 **The `sub` claim holds the user id** (as a string) — `get_current_user` in `app/dependencies.py` looks the user up by id, so changing an email does not invalidate tokens and no email is leaked in the JWT.
@@ -495,7 +501,7 @@ Every attempt counts, successful or not. Past a limit the API answers `429` with
 
 ### Pagination
 
-`GET /v1/users/` accepts `offset` and `limit` as query parameters, validated by `FilterPage`, and answers with the page plus `total` (how many users exist, not how many are in the page), `offset` and `limit`, so a client can draw pagination controls:
+`GET /v1/users` accepts `offset` and `limit` as query parameters, validated by `FilterPage`, and answers with the page plus `total` (how many users exist, not how many are in the page), `offset` and `limit`, so a client can draw pagination controls:
 
 ```python
 class FilterPage(BaseModel):
@@ -506,6 +512,10 @@ class FilterPage(BaseModel):
 Passing the model through `Annotated[FilterPage, Query()]` flattens it into ordinary query parameters — the OpenAPI schema shows `offset` and `limit` as plain integers with their bounds, not a nested object. Invalid values return `422`.
 
 The `le=100` ceiling is deliberate: without it, `?limit=999999` would drag the whole table.
+
+### Trailing slashes
+
+Collection routes have no final slash (`/v1/users`, as the OpenAPI schema shows). A request to `/v1/users/` gets Starlette's default `307` to the canonical path: a `GET` follows it, and a `POST` keeps its method and body, but a client that does not follow redirects fails. Set `redirect_slashes=False` on `FastAPI(...)` to answer `404` instead.
 
 ### API versioning
 
@@ -542,8 +552,8 @@ Every line carries `request_id=...`. `audit(event, **fields)` writes security-re
 The rules live in `app/policies/user.py`, away from both the routers and the services' queries:
 
 - **Own record or sysadmin.** `GET`, `PUT`, `PATCH` and `DELETE` on `/v1/users/{user_id}` work on your own record; a sysadmin works on anyone's. Anything else is `NotEnoughPermissions` → `403`. The service runs this check **before** looking the user up, so a `403` never reveals whether a user exists.
-- **Listing and role changes are for sysadmins.** `GET /v1/users/` returns every email, so regular users get `403`.
-- **The current password is required** to change your own password or email, and to delete your own account (`ensure_password_confirmed`). A stolen access token alone is therefore not enough to take over an account. A wrong or missing value is `IncorrectPassword` → `403`, deliberately not `401`: the session is still valid, and a `401` would make clients log the user out. A sysadmin acting on someone else does not know that password, so the check applies only when the actor is the target. A sysadmin changing its own password does need it. `PUT` always carries a password, so it always needs `current_password`.
+- **Listing and role changes are for sysadmins.** `GET /v1/users` returns every email, so regular users get `403`.
+- **The current password is required** to change your own password or email (in the JSON body of `PUT` and `PATCH`), and to delete your own account (in the `X-Current-Password` header, because a `DELETE` has no body: clients and proxies may drop one). The header is never logged, and CORS allows it only for the origins you list (`ensure_password_confirmed`). A stolen access token alone is therefore not enough to take over an account. A wrong or missing value is `IncorrectPassword` → `403`, deliberately not `401`: the session is still valid, and a `401` would make clients log the user out. A sysadmin acting on someone else does not know that password, so the check applies only when the actor is the target. A sysadmin changing its own password does need it. `PUT` always carries a password, so it always needs `current_password`.
 - **Sysadmin lifecycle.** A sysadmin can delete only itself, never another sysadmin: demote first with `PUT /v1/users/{id}/role`. The last sysadmin can be neither deleted nor demoted. Both checks lock the sysadmin rows with `SELECT ... FOR UPDATE`, so two concurrent requests cannot each see the other sysadmin alive and leave none. `tests/services/test_user.py` proves it with two real sessions.
 
 ### Error responses
@@ -712,7 +722,7 @@ docker run --rm -p 8000:8000 --env-file .env fastapi-template
 - **Migrations are a separate step**, not part of the container start, so several replicas do not race each other: `docker run --rm --env-file .env fastapi-template alembic upgrade head`.
 - **`DATABASE_URL` inside a container** cannot use `localhost`, which is the container itself. Put both on one Docker network and use the database's service name as the host.
 
-I built the image and ran it against the compose database (migrations, `/health`, login, two workers, the health check turning `healthy`), but only on one machine and one architecture. The build is not part of CI yet.
+I built the image and ran it against the compose database (migrations, `/health`, login, two workers, the health check turning `healthy`), but only on one machine and one architecture. CI builds the image and boots it on every pull request (the `docker` job, see [Continuous integration](#continuous-integration)); it does not publish it.
 
 ---
 
@@ -936,7 +946,7 @@ poetry install
 
 ### Dependabot
 
-`.github/dependabot.yml` checks three ecosystems weekly, in the `America/Sao_Paulo` timezone: `pip` (Python dependencies), `github-actions` (the actions used by the CI workflow) and `docker-compose` (the `postgres` image in `compose.yaml`). `postgres:19` is also pinned in `tests/conftest.py` (the test container) and in the CI workflow (the service container). Dependabot does not read either, so bump all three together when the major version changes.
+`.github/dependabot.yml` checks three ecosystems weekly, in the `America/Sao_Paulo` timezone: `pip` (Python dependencies), `github-actions` (the actions used by the CI workflow) and `docker-compose` (the `postgres` image in `compose.yaml`). `postgres:19` is also pinned in `tests/conftest.py` (the test container) and in the CI workflow (the service container). Dependabot does not read either, so bump all three together when the major version changes. For `pip`, all minor and patch updates arrive in one grouped pull request (`groups`), and each major update keeps its own; security updates are not grouped, and a grouped PR that fails the suite has to be split by hand or reopened without the culprit.
 
 ---
 
@@ -944,13 +954,15 @@ poetry install
 
 `.github/workflows/ci.yaml` runs on pull requests targeting `master` and nowhere else. There is no `push` trigger, so merging into `master` does not start a second run. The job is named `test` and does: checkout → Python 3.14 → Poetry (+ the poe plugin) → `poetry install` → `alembic upgrade head` → `alembic check` → `poetry test` (lint, type check, tests). A Postgres 19 service container backs the two Alembic steps, so a model change without a migration fails the build. It has read-only `contents` permission, and a `concurrency` group cancels the previous run when you push again to the same PR.
 
+A second job, `docker`, runs **after** `test` passes (`needs: test`) and publishes nothing. It builds the image from the `Dockerfile`, starts PostgreSQL from `compose.yaml` (so that file is exercised too), applies the migrations inside the image, runs the container with a throwaway `production` environment (the secrets are generated in the job with `openssl`), and polls `GET /health` for up to 60 seconds until it answers `{"status": "ok"}`. If it never does, the job prints the container and database logs and fails. The first attempts can fail while the app boots; that is expected and retried. The job is not part of the required check below, so add `docker` to the ruleset if a broken image should block a merge.
+
 `poetry test` includes Pyright, which downloads Node the first time it runs, so the first CI run needs outbound network access.
 
 The plugin injection step is required. Without `pipx inject poetry "poethepoet[poetry_plugin]"`, the runner fails with `The requested command test does not exist` — `poethepoet` is a Poetry plugin, not a project dependency.
 
 ### Requiring the check before merge
 
-The workflow alone does not block anything. Blocking is a GitHub repository setting: a **ruleset** on the default branch that requires the `test` status check. With `gh`:
+The workflow alone does not block anything. Blocking is a GitHub repository setting: a **ruleset** on the default branch that requires the `test` status check. The check name is the job's `name:` verbatim, so adding an emoji to it (as the `docker` job has) changes the name and the ruleset would wait for a check that never reports. With `gh`:
 
 ```bash
 gh api -X POST repos/<owner>/<repo>/rulesets --input - <<'EOF'
