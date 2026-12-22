@@ -39,7 +39,7 @@ async def migration_database_url(engine):
 def alembic(url: str, *arguments: str) -> subprocess.CompletedProcess:
     # `migrations/env.py` reads `settings.DATABASE_URL` at import time, so
     # the target database has to be chosen through the environment.
-    return subprocess.run(  # noqa: S603
+    return subprocess.run(
         [sys.executable, '-m', 'alembic', *arguments],
         cwd=ROOT,
         env={**os.environ, 'DATABASE_URL': url},
