@@ -77,3 +77,67 @@ jobs:
 
       - name: 🧪 Run tests
         run: poetry test
+
+  docker:
+    name: docker
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v7
+
+      - name: 🐳 Build the image
+        run: docker build -t fastapi-template:ci .
+
+      - name: 🔐 Write a throwaway environment
+        run: |
+          {
+            echo ENVIRONMENT=production
+            echo DATABASE_URL=postgresql+psycopg://app_user:pg_password@db:5432/pg_db
+            echo SECRET_KEY="$(openssl rand -hex 32)"
+            echo ALGORITHM=HS256
+            echo ACCESS_TOKEN_EXPIRE_MINUTES=30
+            echo SYSADMIN_USERNAME=sysadmin
+            echo SYSADMIN_EMAIL=sysadmin@example.com
+            echo SYSADMIN_PASSWORD="$(openssl rand -hex 16)"
+            echo SMTP_HOST=smtp.example.com
+            echo SMTP_USER=ci@example.com
+            echo SMTP_PASSWORD="$(openssl rand -hex 8)"
+            echo SMTP_FROM=no-reply@example.com
+          } > "$RUNNER_TEMP/app.env"
+
+      - name: 🗄️ Start the database
+        run: docker compose -p apitest up -d --wait db
+
+      - name: 🔧 Apply migrations
+        run: |
+          docker run --rm --network apitest_default \
+            --env-file "$RUNNER_TEMP/app.env" \
+            fastapi-template:ci alembic upgrade head
+
+      - name: 🚀 Run the container
+        run: |
+          docker run -d --name app --network apitest_default \
+            -p 127.0.0.1:8000:8000 \
+            --env-file "$RUNNER_TEMP/app.env" \
+            fastapi-template:ci
+
+      - name: ❤️ Check /health
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health | grep -q '"status":"ok"'; then
+              echo "health answered ok after $attempt attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::/health did not answer ok within 60 seconds"
+          exit 1
+
+      - name: 📜 Show the logs of a failed run
+        if: failure()
+        run: |
+          docker logs app || true
+          docker compose -p apitest logs db || true
